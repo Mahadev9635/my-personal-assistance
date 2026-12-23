@@ -78,7 +78,9 @@ import { GmailView } from "./components/GmailView";
 import { MemoryTasksView } from "./components/MemoryTasksView";
 import { ModelTrainingView } from "./components/ModelTrainingView";
 import { MultiAgentView } from "./components/MultiAgentView";
+import { OfflineIndicator } from "./components/OfflineIndicator";
 import { OverviewView } from "./components/OverviewView";
+import { PWAInstallButton } from "./components/PWAInstallButton";
 import { PersonalCloudView } from "./components/PersonalCloudView";
 import { PersonalSearchView } from "./components/PersonalSearchView";
 import { PlatformsView } from "./components/PlatformsView";
@@ -1101,6 +1103,7 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton language={language} />
             {isVerifiedDeveloper ? (
               <div className="flex items-center p-0.5 bg-[#F1F5F9] dark:bg-[#1E293B] rounded-lg">
                 <button
@@ -1570,6 +1573,7 @@ export default function App() {
           })}
         </nav>
       </div>
+      <OfflineIndicator language={language} />
     </div>
   );
 }
