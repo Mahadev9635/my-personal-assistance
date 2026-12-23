@@ -1,5 +1,6 @@
 import { Check, Copy, Loader2, Share2, Sparkles, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { apiUrl } from "../lib/apiClient";
 import { Language, SocialDraft } from "../types";
 
 interface SocialStudioViewProps {
@@ -42,7 +43,7 @@ export function SocialStudioView({
 
     try {
       const prompt = `Create a ready-to-publish ${platform} post in ${language === "hi" ? "natural Hindi/Hinglish" : "English"} about: "${topic.trim()}". Tone: ${tone}. Include concise structure and relevant hashtags if appropriate for ${platform}.`;
-      const res = await fetch("/api/assistant/chat", {
+      const res = await fetch(apiUrl("/api/assistant/chat"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({

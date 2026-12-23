@@ -1,5 +1,6 @@
 import { Loader2, Play, Plus, ShieldCheck, Trash2 } from "lucide-react";
 import { useState } from "react";
+import { apiUrl } from "../lib/apiClient";
 import { getCurrentIdToken } from "../lib/firebaseAuth";
 import { CustomSkill, Language, ModelProviderConfig } from "../types";
 
@@ -53,7 +54,7 @@ export function SelfUpdateSkillsView({
       const idToken = await getCurrentIdToken();
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (idToken) headers.Authorization = `Bearer ${idToken}`;
-      const res = await fetch("/api/assistant/propose-feature", {
+      const res = await fetch(apiUrl("/api/assistant/propose-feature"), {
         method: "POST",
         headers,
         body: JSON.stringify({ goal: text, language, modelConfig }),

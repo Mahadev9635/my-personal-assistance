@@ -1,5 +1,6 @@
 import { Download, PlayCircle, RefreshCw, RotateCcw, Save, Upload } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { apiUrl } from "../lib/apiClient";
 import { getCurrentIdToken } from "../lib/firebaseAuth";
 import { BackupSnapshot, Language } from "../types";
 import { ConfirmActionModal } from "./ConfirmActionModal";
@@ -56,7 +57,7 @@ export function DiagnosticsBackupView({
       const idToken = await getCurrentIdToken();
       const headers: Record<string, string> = {};
       if (idToken) headers.Authorization = `Bearer ${idToken}`;
-      const res = await fetch("/api/v3/diagnostics", { headers });
+      const res = await fetch(apiUrl("/api/v3/diagnostics"), { headers });
       if (!res.ok) throw new Error("Developer access required to inspect server diagnostics.");
       const data = (await res.json()) as DiagnosticsPayload;
       setDiag(data);
@@ -104,7 +105,7 @@ export function DiagnosticsBackupView({
       const idToken = await getCurrentIdToken();
       const headers: Record<string, string> = {};
       if (idToken) headers.Authorization = `Bearer ${idToken}`;
-      const res = await fetch("/api/v3/diagnostics", { headers });
+      const res = await fetch(apiUrl("/api/v3/diagnostics"), { headers });
       const json = await res.json();
       results.push({
         name: "V3 Diagnostics API",
@@ -117,7 +118,7 @@ export function DiagnosticsBackupView({
 
     // 2. Assistant status endpoint
     try {
-      const res = await fetch("/api/assistant/status");
+      const res = await fetch(apiUrl("/api/assistant/status"));
       const json = await res.json();
       results.push({
         name: "Assistant Backend Readiness",

@@ -15,6 +15,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { UI_TEXT } from "../data/translations";
 import { OPERATION_BY_NAME, parseFriendActionBlocks } from "../lib/appOperations";
+import { apiUrl } from "../lib/apiClient";
 import { getCurrentIdToken } from "../lib/firebaseAuth";
 import {
   ChatMessage,
@@ -183,7 +184,7 @@ export function AssistantView({
   const selectedSkill = enabledSkills.find((s) => s.id === activeSkillId) || null;
 
   useEffect(() => {
-    fetch("/api/assistant/status")
+    fetch(apiUrl("/api/assistant/status"))
       .then((res) => res.json())
       .then((data) => {
         if (typeof data?.configured === "boolean") {
@@ -367,7 +368,7 @@ export function AssistantView({
           params: ex.expectedAction?.params,
         }));
 
-      const response = await fetch("/api/assistant/chat", {
+      const response = await fetch(apiUrl("/api/assistant/chat"), {
         method: "POST",
         headers: reqHeaders,
         body: JSON.stringify({

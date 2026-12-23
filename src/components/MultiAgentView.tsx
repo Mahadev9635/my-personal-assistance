@@ -1,5 +1,6 @@
 import { CheckCircle2, Loader2, Plus, ShieldAlert, Workflow } from "lucide-react";
 import { useState } from "react";
+import { apiUrl } from "../lib/apiClient";
 import { getCurrentIdToken } from "../lib/firebaseAuth";
 import { Language, ModelProviderConfig } from "../types";
 
@@ -63,7 +64,7 @@ export function MultiAgentView({
       const idToken = await getCurrentIdToken();
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (idToken) headers.Authorization = `Bearer ${idToken}`;
-      const res = await fetch("/api/assistant/test-model", {
+      const res = await fetch(apiUrl("/api/assistant/test-model"), {
         method: "POST",
         headers,
         body: JSON.stringify({ modelConfig }),
@@ -99,7 +100,7 @@ export function MultiAgentView({
       const idToken = await getCurrentIdToken();
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (idToken) headers.Authorization = `Bearer ${idToken}`;
-      const res = await fetch("/api/v3/orchestrate", {
+      const res = await fetch(apiUrl("/api/v3/orchestrate"), {
         method: "POST",
         headers,
         body: JSON.stringify({

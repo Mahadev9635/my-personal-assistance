@@ -3,6 +3,7 @@ import { Language, NavSection } from "../types";
 export const NAV_LABELS: Record<NavSection, Record<Language, string>> = {
   overview: { en: "Overview", hi: "ओवरव्यू" },
   assistant: { en: "Assistant", hi: "असिस्टेंट" },
+  messenger: { en: "Messenger", hi: "मैसेंजर" },
   orchestrator: { en: "Multi-Agent Router", hi: "मल्टी-एजेंट राउटर" },
   documents: { en: "Document & OCR", hi: "डॉक्यूमेंट और OCR" },
   gmail: { en: "Gmail", hi: "Gmail" },

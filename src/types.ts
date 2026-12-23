@@ -3,6 +3,7 @@ export type Language = "en" | "hi";
 export type NavSection =
   | "overview"
   | "assistant"
+  | "messenger"
   | "gmail"
   | "whatsapp"
   | "devices"
@@ -294,4 +295,76 @@ export interface TrainingExample {
   enabled: boolean;
   isCustom?: boolean;
 }
+
+export interface AccessProfile {
+  authenticated: boolean;
+  displayName: string;
+  isOwner: boolean;
+  status: "anonymous" | "pending" | "approved" | "revoked";
+  authMethod?: "google" | "access_code";
+  contactKey?: string;
+}
+
+export interface AdminManagedUser {
+  ref: string;
+  displayName: string;
+  status: "pending" | "approved" | "revoked";
+  note: string;
+  createdAt: string;
+  approvedAt?: string;
+  hasCode: boolean;
+  online: boolean;
+}
+
+export interface MessengerContact {
+  contactKey: string;
+  displayName: string;
+  online: boolean;
+  lastSeen: number;
+  isSelf?: boolean;
+}
+
+export interface MessengerMessage {
+  id: string;
+  roomKey: string;
+  senderKey: string;
+  senderName: string;
+  text: string;
+  createdAt: number;
+  isMine?: boolean;
+}
+
+export interface MessengerStatusItem {
+  id: string;
+  authorKey: string;
+  authorName: string;
+  text: string;
+  bgColor: string;
+  imageDataUrl?: string;
+  createdAt: number;
+  expiresAt: number;
+  isMine?: boolean;
+}
+
+export type CallSignalKind =
+  | "ring"
+  | "accept"
+  | "decline"
+  | "offer"
+  | "answer"
+  | "ice"
+  | "hangup";
+
+export interface CallSignalEvent {
+  id: string;
+  callId: string;
+  fromKey: string;
+  fromName: string;
+  toKey: string;
+  kind: CallSignalKind;
+  mediaType: "audio" | "video";
+  payload?: unknown;
+  createdAt: number;
+}
+
 

@@ -44,7 +44,9 @@ import {
   signInWithGoogleGmail,
   signOutGoogleGmail,
 } from "./lib/firebaseAuth";
+import { apiFetch, setMemorySessionToken } from "./lib/apiClient";
 import {
+  AccessProfile,
   ApprovalPolicy,
   AuditLogEntry,
   BackupSnapshot,
@@ -76,6 +78,7 @@ import { DocumentIntelView } from "./components/DocumentIntelView";
 import { FeaturesRegistryView } from "./components/FeaturesRegistryView";
 import { GmailView } from "./components/GmailView";
 import { MemoryTasksView } from "./components/MemoryTasksView";
+import { MessengerView } from "./components/MessengerView";
 import { ModelTrainingView } from "./components/ModelTrainingView";
 import { MultiAgentView } from "./components/MultiAgentView";
 import { OfflineIndicator } from "./components/OfflineIndicator";
@@ -87,6 +90,7 @@ import { PlatformsView } from "./components/PlatformsView";
 import { SecurityTrustView } from "./components/SecurityTrustView";
 import { SelfUpdateSkillsView } from "./components/SelfUpdateSkillsView";
 import { SocialStudioView } from "./components/SocialStudioView";
+import { UserAccessModal } from "./components/UserAccessModal";
 import { V3ArchitectureView } from "./components/V3ArchitectureView";
 import { WhatsAppView } from "./components/WhatsAppView";
 
@@ -168,8 +172,9 @@ const NAV_GROUPS: Array<{
     titleEn: "Communication",
     titleHi: "संचार",
     items: [
+      { id: "messenger", icon: MessageCircle },
       { id: "gmail", icon: Mail },
-      { id: "whatsapp", icon: MessageCircle },
+      { id: "whatsapp", icon: Smartphone },
       { id: "social", icon: Share2 },
     ],
   },
@@ -187,8 +192,8 @@ const NAV_GROUPS: Array<{
     ],
   },
   {
-    titleEn: "Developer Console",
-    titleHi: "डेवलपर कंट्रोल",
+    titleEn: "Admin Console",
+    titleHi: "ओनर कंट्रोल",
     developerOnly: true,
     items: [
       { id: "training", icon: Cpu },
@@ -210,9 +215,16 @@ export default function App() {
   const [language, setLanguage] = useState<Language>(initial.language ?? "en");
   const [darkMode, setDarkMode] = useState<boolean>(initial.darkMode ?? false);
 
-  // Firebase Auth + in-memory Gmail OAuth token state + server-verified role
+  // Firebase Auth + in-memory session state + silent server-verified owner role
   const [googleUser, setGoogleUser] = useState<User | null>(null);
   const [identityUser, setIdentityUser] = useState<User | null>(null);
+  const [accessProfile, setAccessProfile] = useState<AccessProfile>({
+    authenticated: false,
+    displayName: "",
+    isOwner: false,
+    status: "anonymous",
+  });
+  const [signInModalOpen, setSignInModalOpen] = useState(false);
   const [serverRole, setServerRole] = useState<"developer" | "user">("user");
   const [previewAsUser, setPreviewAsUser] = useState(false);
   const [accessToken, setAccessToken] = useState<string | null>(null);
@@ -288,6 +300,11 @@ export default function App() {
       if (!user) {
         setServerRole("user");
         setPreviewAsUser(false);
+        setAccessProfile((prev) =>
+          prev.authMethod === "access_code"
+            ? prev
+            : { authenticated: false, displayName: "", isOwner: false, status: "anonymous" },
+        );
         return;
       }
       void (async () => {
@@ -297,12 +314,24 @@ export default function App() {
             setServerRole("user");
             return;
           }
-          const res = await fetch("/api/auth/role", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${token}` },
+          const res = await apiFetch("/api/auth/role", { method: "POST" }, token);
+          const data = (await res.json()) as {
+            role?: "developer" | "user";
+            isOwner?: boolean;
+            displayName?: string;
+            status?: "approved" | "pending";
+            contactKey?: string;
+          };
+          const owner = data.role === "developer" || Boolean(data.isOwner);
+          setServerRole(owner ? "developer" : "user");
+          setAccessProfile({
+            authenticated: true,
+            displayName: data.displayName || user.displayName || "Member",
+            isOwner: owner,
+            status: data.status === "approved" || owner ? "approved" : "pending",
+            authMethod: "google",
+            contactKey: data.contactKey,
           });
-          const data = (await res.json()) as { role?: "developer" | "user" };
-          setServerRole(data.role === "developer" ? "developer" : "user");
         } catch {
           setServerRole("user");
         }
@@ -416,47 +445,65 @@ export default function App() {
     }
   };
 
-  const handleDeveloperSignIn = async () => {
+  const handleIdentitySignIn = async () => {
     setIsSigningIn(true);
     setAuthNotice(null);
     try {
       const user = await signInDeveloperIdentity();
       const token = await user.getIdToken();
-      const res = await fetch("/api/auth/role", {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
+      const res = await apiFetch("/api/auth/role", { method: "POST" }, token);
+      const data = (await res.json()) as {
+        role?: "developer" | "user";
+        isOwner?: boolean;
+        displayName?: string;
+        status?: "approved" | "pending";
+        contactKey?: string;
+      };
+      const owner = data.role === "developer" || Boolean(data.isOwner);
+      setMemorySessionToken(null);
+      setServerRole(owner ? "developer" : "user");
+      setPreviewAsUser(false);
+      setAccessProfile({
+        authenticated: true,
+        displayName: data.displayName || user.displayName || "Member",
+        isOwner: owner,
+        status: data.status === "approved" || owner ? "approved" : "pending",
+        authMethod: "google",
+        contactKey: data.contactKey,
       });
-      const data = (await res.json()) as { role?: "developer" | "user" };
-      if (data.role === "developer") {
-        setServerRole("developer");
-        setPreviewAsUser(false);
-        appendLog("Approved", `Developer console unlocked: ${user.email}`);
+      if (owner) {
+        appendLog("Approved", "Owner session verified");
       } else {
-        setServerRole("user");
         setAuthNotice(
           language === "hi"
-            ? "यह अकाउंट सामान्य यूज़र मोड में खुला है। डेवलपर कंट्रोल केवल अधिकृत ओनर अकाउंट के लिए है।"
-            : "Signed in as a standard user. Developer Console is restricted to the authorized owner account.",
+            ? "साइन इन सफल। FRIEND Messenger के लिए एडमिन द्वारा दिया गया एक्सेस कोड उपयोग करें।"
+            : "Signed in. Enter your owner-issued access code to unlock FRIEND Messenger.",
         );
       }
-    } catch (err) {
-      setAuthNotice(
-        err instanceof Error
-          ? err.message
-          : "Sign-in was cancelled or blocked. Please allow pop-ups and try again.",
-      );
     } finally {
       setIsSigningIn(false);
     }
   };
 
   const handleGoogleSignOut = async () => {
+    try {
+      await apiFetch("/api/access/signout", { method: "POST" });
+    } catch {
+      // ignore network error during logout
+    }
+    setMemorySessionToken(null);
     await signOutGoogleGmail();
     setGoogleUser(null);
     setIdentityUser(null);
     setServerRole("user");
     setPreviewAsUser(false);
     setAccessToken(null);
+    setAccessProfile({
+      authenticated: false,
+      displayName: "",
+      isOwner: false,
+      status: "anonymous",
+    });
     appendLog("Status Updated", "Signed out of active account session");
   };
 
@@ -995,16 +1042,10 @@ export default function App() {
         </button>
 
         <div className="pt-1 border-t border-[#E2E8F0] dark:border-[#1E293B] space-y-1.5">
-          {identityUser ? (
+          {identityUser || accessProfile.authenticated ? (
             <div className="space-y-1">
-              <p className="text-[11px] text-center text-[#475569] dark:text-[#CBD5E1] truncate">
-                {isVerifiedDeveloper
-                  ? language === "hi"
-                    ? "डेवलपर मोड सत्यापित"
-                    : "Verified Developer"
-                  : language === "hi"
-                    ? "यूज़र मोड"
-                    : "Standard User"}
+              <p className="text-[11px] text-center text-[#475569] dark:text-[#CBD5E1] truncate font-medium">
+                {accessProfile.displayName || (language === "hi" ? "सक्रिय सदस्य" : "Signed in")}
               </p>
               <button
                 type="button"
@@ -1018,16 +1059,10 @@ export default function App() {
             <button
               type="button"
               disabled={isSigningIn}
-              onClick={() => void handleDeveloperSignIn()}
-              className="w-full py-1.5 text-[11px] font-medium rounded-md bg-[#F1F5F9] dark:bg-[#1E293B] text-[#0F172A] dark:text-[#F1F5F9] hover:bg-[#E2E8F0] dark:hover:bg-[#334155]"
+              onClick={() => setSignInModalOpen(true)}
+              className="w-full py-2 text-xs font-medium rounded-lg bg-[#1E40AF] text-white hover:bg-[#1D4ED8] transition-colors"
             >
-              {isSigningIn
-                ? language === "hi"
-                  ? "सत्यापित हो रहा है..."
-                  : "Verifying..."
-                : language === "hi"
-                  ? "डेवलपर साइन-इन"
-                  : "Developer Sign-In"}
+              {language === "hi" ? "साइन इन" : "User Sign-In"}
             </button>
           )}
         </div>
@@ -1050,15 +1085,15 @@ export default function App() {
     ? [
         { id: "overview", icon: LayoutDashboard },
         { id: "assistant", icon: MessageSquare },
+        { id: "messenger", icon: MessageCircle },
         { id: "gmail", icon: Mail },
-        { id: "search", icon: Search },
         { id: "v3hub", icon: Layers },
       ]
     : [
         { id: "overview", icon: LayoutDashboard },
         { id: "assistant", icon: MessageSquare },
+        { id: "messenger", icon: MessageCircle },
         { id: "gmail", icon: Mail },
-        { id: "search", icon: Search },
         { id: "memory", icon: Database },
       ];
 
@@ -1115,7 +1150,7 @@ export default function App() {
                       : "text-[#64748B] dark:text-[#CBD5E1]"
                   }`}
                 >
-                  {language === "hi" ? "डेवलपर" : "Developer"}
+                  {language === "hi" ? "एडमिन" : "Admin"}
                 </button>
                 <button
                   type="button"
@@ -1129,9 +1164,17 @@ export default function App() {
                   {language === "hi" ? "यूज़र व्यू" : "User View"}
                 </button>
               </div>
+            ) : !accessProfile.authenticated ? (
+              <button
+                type="button"
+                onClick={() => setSignInModalOpen(true)}
+                className="px-3 py-1.5 text-xs font-medium text-[#1E40AF] dark:text-[#60A5FA] bg-[#EFF6FF] dark:bg-[#1E293B] hover:bg-[#DBEAFE] dark:hover:bg-[#334155] rounded-lg whitespace-nowrap"
+              >
+                {language === "hi" ? "साइन इन" : "Sign in"}
+              </button>
             ) : (
-              <span className="px-3 py-1.5 text-xs font-medium text-[#475569] dark:text-[#CBD5E1] bg-[#F1F5F9] dark:bg-[#1E293B] rounded-lg whitespace-nowrap">
-                {language === "hi" ? "यूज़र मोड" : "User Mode"}
+              <span className="px-3 py-1.5 text-xs font-medium text-[#475569] dark:text-[#CBD5E1] bg-[#F1F5F9] dark:bg-[#1E293B] rounded-lg whitespace-nowrap truncate max-w-[140px]">
+                {accessProfile.displayName}
               </span>
             )}
           </div>
@@ -1187,6 +1230,15 @@ export default function App() {
               isDeveloper={isDeveloperView}
               trainingExamples={trainingExamples}
               onExecuteAction={handleExecuteAction}
+            />
+          )}
+
+          {section === "messenger" && (
+            <MessengerView
+              language={language}
+              accessProfile={accessProfile}
+              onOpenSignIn={() => setSignInModalOpen(true)}
+              onNavigate={navigate}
             />
           )}
 
@@ -1573,6 +1625,18 @@ export default function App() {
           })}
         </nav>
       </div>
+      <UserAccessModal
+        language={language}
+        isOpen={signInModalOpen}
+        onClose={() => setSignInModalOpen(false)}
+        onGoogleSignIn={handleIdentitySignIn}
+        onCodeSignedIn={(profile) => {
+          setAccessProfile(profile);
+          setServerRole("user");
+          setPreviewAsUser(false);
+          appendLog("Approved", `Member signed in: ${profile.displayName}`);
+        }}
+      />
       <OfflineIndicator language={language} />
     </div>
   );

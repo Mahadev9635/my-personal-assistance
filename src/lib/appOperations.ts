@@ -192,6 +192,7 @@ export const OPERATION_BY_NAME = new Map<FriendActionName, AppOperationSpec>(
 export const ALL_NAV_SECTIONS = new Set<NavSection>([
   "overview",
   "assistant",
+  "messenger",
   "gmail",
   "whatsapp",
   "devices",

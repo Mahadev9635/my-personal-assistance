@@ -181,12 +181,13 @@ DEFAULT_TRAINING_EXAMPLES: list[dict[str, Any]] = [
 NAV_LABELS: dict[str, dict[str, str]] = {
     "overview": {"en": "Overview", "hi": "ओवरव्यू"},
     "assistant": {"en": "Assistant", "hi": "असिस्टेंट"},
+    "messenger": {"en": "FRIEND Messenger", "hi": "फ़्रेंड मैसेंजर"},
     "whatsapp": {"en": "WhatsApp & Social", "hi": "WhatsApp और सोशल"},
     "memory": {"en": "Memory & Tasks", "hi": "मेमोरी और कार्य"},
     "business": {"en": "Finance & CRM", "hi": "वित्त और CRM"},
     "cctv": {"en": "Guardian CCTV", "hi": "गार्जियन CCTV"},
     "security": {"en": "Security & Audit", "hi": "ट्रस्ट और सुरक्षा"},
-    "training": {"en": "Model Training", "hi": "मॉडल ट्रेनिंग"},
+    "training": {"en": "Model Studio", "hi": "मॉडल स्टूडियो"},
     "about": {"en": "About", "hi": "परिचय"},
 }
 
@@ -197,6 +198,9 @@ def init_state() -> None:
         "language": "en",
         "dark_mode": False,
         "is_developer": False,
+        "signed_in_user": "",
+        "api_session_token": "",
+        "messenger_room": "community",
         "messages": [],
         "pending_actions": [],
         "pending_starter": "",
@@ -1048,11 +1052,11 @@ def main() -> None:
 
         nav_groups: list[tuple[str, str, list[str]]] = [
             ("Personal AI", "पर्सनल AI", ["overview", "assistant"]),
-            ("Communication", "संचार", ["whatsapp"]),
+            ("Communication", "संचार", ["messenger", "whatsapp"]),
             ("Devices & Life", "डिवाइस और जीवन", ["memory", "business", "cctv", "security", "about"]),
         ]
         if is_dev:
-            nav_groups.append(("Developer Console", "डेवलपर कंट्रोल", ["training"]))
+            nav_groups.append(("Admin Console", "ओनर कंट्रोल", ["training"]))
 
         for title_en, title_hi, items in nav_groups:
             st.markdown(
@@ -1087,27 +1091,64 @@ def main() -> None:
 
         st.markdown("<div style='height: 0.45rem'></div>", unsafe_allow_html=True)
         owner_passcode = get_secret("OWNER_ADMIN_PASSCODE")
-        if is_dev:
+        raw_user_codes = get_secret("USER_ACCESS_CODES")
+        api_base = get_secret("FRIEND_API_BASE_URL").rstrip("/")
+        signed_in_name = st.session_state.get("signed_in_user", "")
+        if signed_in_name or is_dev:
             st.markdown(
-                '<div style="text-align:center;font-size:0.75rem;color:#15803D;font-weight:600;padding:0.25rem 0;">Verified Developer</div>',
+                f'<div style="text-align:center;font-size:0.75rem;color:var(--fai-text);font-weight:600;padding:0.25rem 0;">{esc(signed_in_name or "Signed in")}</div>',
                 unsafe_allow_html=True,
             )
-            if st.button("Sign out" if lang == "en" else "साइन आउट", key="dev_signout", use_container_width=True):
+            if st.button("Sign out" if lang == "en" else "साइन आउट", key="user_signout", use_container_width=True):
                 st.session_state.is_developer = False
+                st.session_state.signed_in_user = ""
+                st.session_state.api_session_token = ""
                 st.rerun()
         else:
-            with st.expander("Developer Sign-In" if lang == "en" else "डेवलपर साइन-इन"):
-                if not owner_passcode:
-                    st.caption("Set OWNER_ADMIN_PASSCODE in Streamlit Secrets to unlock Developer Console.")
-                else:
-                    entered = st.text_input("Owner Passcode", type="password", key="dev_pw_input")
-                    if st.button("Unlock", key="dev_unlock_btn", type="primary", use_container_width=True):
-                        if hmac.compare_digest(entered, owner_passcode):
-                            st.session_state.is_developer = True
-                            log_audit("Developer Login", "Unlocked Developer Console")
+            with st.expander("User Sign-In" if lang == "en" else "यूज़र साइन-इन"):
+                st.caption(
+                    "Enter the private access code assigned to you."
+                    if lang == "en"
+                    else "आपको दिया गया निजी एक्सेस कोड दर्ज करें।"
+                )
+                entered = st.text_input("Access Code", type="password", key="user_code_input", placeholder="FAI-XXXX-XXXX-XXXX")
+                if st.button("Sign in", key="user_signin_btn", type="primary", use_container_width=True):
+                    code_val = entered.strip()
+                    if not code_val:
+                        st.error("Please enter your access code.")
+                    elif owner_passcode and hmac.compare_digest(code_val, owner_passcode):
+                        st.session_state.is_developer = True
+                        st.session_state.signed_in_user = OFFICIAL_CREATOR_NAME
+                        log_audit("User Sign-In", "Owner session authenticated")
+                        st.rerun()
+                    elif api_base:
+                        try:
+                            resp = requests.post(
+                                f"{api_base}/api/access/signin-code",
+                                json={"accessCode": code_val},
+                                timeout=15,
+                            )
+                            payload = resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {}
+                            if resp.ok and payload.get("sessionToken"):
+                                st.session_state.api_session_token = str(payload["sessionToken"])
+                                st.session_state.signed_in_user = str(payload.get("displayName", "Member"))
+                                log_audit("User Sign-In", "Approved member signed in")
+                                st.rerun()
+                            else:
+                                st.error(str(payload.get("error", "Invalid or unapproved access code.")))
+                        except Exception:
+                            st.error("Could not verify access code with backend server.")
+                    elif raw_user_codes:
+                        allowed_codes = [c.strip() for c in raw_user_codes.split(",") if c.strip()]
+                        matched = any(hmac.compare_digest(code_val, valid) for valid in allowed_codes)
+                        if matched:
+                            st.session_state.signed_in_user = "Approved Member"
+                            log_audit("User Sign-In", "Access code verified")
                             st.rerun()
                         else:
-                            st.error("Invalid passcode.")
+                            st.error("Invalid or unapproved access code.")
+                    else:
+                        st.info("Configure FRIEND_API_BASE_URL or USER_ACCESS_CODES in Streamlit Secrets to enable sign-in.")
 
         st.markdown(
             f'<div style="text-align:center;font-size:0.72rem;color:var(--fai-muted);padding-top:0.85rem;">Creator &amp; Developer: <strong style="color:var(--fai-text);">{esc(OFFICIAL_CREATOR_NAME)}</strong></div>',
@@ -1117,7 +1158,11 @@ def main() -> None:
     # ==================== TOP BAR ====================
     current_page = st.session_state.page
     badge_cls = "fai-mode-badge dev" if is_dev else "fai-mode-badge"
-    badge_txt = ("डेवलपर मोड" if lang == "hi" else "Developer Mode") if is_dev else ("यूज़र मोड" if lang == "hi" else "User Mode")
+    badge_txt = (
+        ("एडमिन" if lang == "hi" else "Admin")
+        if is_dev
+        else (signed_in_name if signed_in_name else ("सामान्य" if lang == "hi" else "Guest"))
+    )
     st.markdown(
         f"""
         <div class="fai-topbar">
@@ -1545,6 +1590,107 @@ def main() -> None:
                     st.rerun()
             if st.session_state.crm:
                 st.dataframe(st.session_state.crm, use_container_width=True)
+
+    # ==================== PAGE: FRIEND MESSENGER ====================
+    elif current_page == "messenger":
+        st.markdown(
+            f"""
+            <div class="fai-section-head">
+              <h1>{"फ़्रेंड मैसेंजर" if lang == "hi" else "FRIEND Messenger"}</h1>
+              <p>{"बिना WhatsApp के सीधे चैट, 24 घंटे का स्टेटस और ऑडियो/वीडियो कॉल।" if lang == "hi" else "Direct messaging, 24-hour status updates, and calls without WhatsApp."}</p>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+        api_base = get_secret("FRIEND_API_BASE_URL").rstrip("/")
+        sess_tok = st.session_state.get("api_session_token", "")
+        if not api_base:
+            st.markdown(
+                f"""
+                <div class="fai-card">
+                  <h3>{"बैकएंड सर्वर कनेक्शन जोड़ें" if lang == "hi" else "Connect your separate backend server"}</h3>
+                  <p>{"FRIEND Messenger को लाइव चलाने के लिए Streamlit Secrets में <code>FRIEND_API_BASE_URL</code> सेट करें। आपकी आंतरिक यूज़र ID हमेशा सर्वर पर छुपी रहती है।" if lang == "hi" else "Set <code>FRIEND_API_BASE_URL</code> in Streamlit App Settings &rarr; Secrets to connect this frontend to your separate FRIEND AI backend server. Internal user IDs remain hidden on the server."}</p>
+                  <div class="fai-card-foot">{"लाइव ऑडियो/वीडियो WebRTC कॉल के लिए main FRIEND AI web/mobile app का उपयोग करें।" if lang == "hi" else "Use the main FRIEND AI web/mobile app for live peer-to-peer WebRTC voice and video calls."}</div>
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+        elif not sess_tok:
+            st.info(
+                "कृपया साइडबार में User Sign-In से अपना निजी एक्सेस कोड डालें।"
+                if lang == "hi"
+                else "Please sign in from the sidebar (User Sign-In) with your private access code to open FRIEND Messenger."
+            )
+        else:
+            auth_hdr = {"Authorization": f"Bearer {sess_tok}"}
+            t_chat, t_status, t_calls = st.tabs(["Chats", "Status (24h)", "Calls"])
+            with t_chat:
+                try:
+                    c_resp = requests.get(f"{api_base}/api/messenger/contacts", headers=auth_hdr, timeout=10)
+                    contacts = c_resp.json().get("contacts", []) if c_resp.ok else []
+                    room_options = {"community": "FRIEND Circle (Group)"}
+                    self_k = c_resp.json().get("selfContactKey", "") if c_resp.ok else ""
+                    for c in contacts:
+                        if not c.get("isSelf") and c.get("contactKey"):
+                            pair = ":".join(sorted([self_k, c["contactKey"]]))
+                            room_options[f"direct:{pair}"] = c.get("displayName", "Member")
+                    chosen_room = st.selectbox(
+                        "Conversation",
+                        list(room_options.keys()),
+                        format_func=lambda k: room_options[k],
+                    )
+                    m_resp = requests.get(
+                        f"{api_base}/api/messenger/threads/{quote(chosen_room, safe='')}/messages",
+                        headers=auth_hdr,
+                        timeout=10,
+                    )
+                    msgs = m_resp.json().get("messages", []) if m_resp.ok else []
+                    for m in msgs:
+                        role_label = "user" if m.get("isMine") else "assistant"
+                        with st.chat_message(role_label):
+                            st.caption(m.get("senderName", "Member"))
+                            st.write(m.get("text", ""))
+                    with st.form("st_msg_send", clear_on_submit=True):
+                        msg_body = st.text_input("Message")
+                        if st.form_submit_button("Send", type="primary") and msg_body.strip():
+                            requests.post(
+                                f"{api_base}/api/messenger/threads/{quote(chosen_room, safe='')}/messages",
+                                headers=auth_hdr,
+                                json={"text": msg_body.strip()},
+                                timeout=10,
+                            )
+                            st.rerun()
+                except Exception:
+                    st.error("Could not load messages from backend server.")
+            with t_status:
+                with st.form("st_status_post", clear_on_submit=True):
+                    st_body = st.text_area("Share a 24-hour status update")
+                    if st.form_submit_button("Post Status", type="primary") and st_body.strip():
+                        requests.post(
+                            f"{api_base}/api/messenger/statuses",
+                            headers=auth_hdr,
+                            json={"text": st_body.strip(), "bgColor": "#1E40AF"},
+                            timeout=10,
+                        )
+                        st.rerun()
+                try:
+                    s_resp = requests.get(f"{api_base}/api/messenger/statuses", headers=auth_hdr, timeout=10)
+                    for st_item in (s_resp.json().get("statuses", []) if s_resp.ok else []):
+                        with st.container(border=True):
+                            st.markdown(f"**{esc(st_item.get('authorName', 'Member'))}**")
+                            st.write(st_item.get("text", ""))
+                except Exception:
+                    st.error("Could not load status updates.")
+            with t_calls:
+                st.markdown(
+                    """
+                    <div class="fai-card">
+                      <h3>WebRTC Voice &amp; Video Calls</h3>
+                      <p>Live peer-to-peer voice and video calls run directly inside the FRIEND AI web/mobile app using server-relayed signaling.</p>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
 
     # ==================== PAGE: WHATSAPP & SOCIAL ====================
     elif current_page == "whatsapp":

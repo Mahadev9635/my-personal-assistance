@@ -1,5 +1,6 @@
 import { FileText, Image as ImageIcon, Loader2, Save, Wallet, X } from "lucide-react";
 import { useRef, useState } from "react";
+import { apiUrl } from "../lib/apiClient";
 import { getCurrentIdToken } from "../lib/firebaseAuth";
 import { Language, ModelProviderConfig } from "../types";
 
@@ -74,7 +75,7 @@ export function DocumentIntelView({
       const idToken = await getCurrentIdToken();
       const headers: Record<string, string> = { "Content-Type": "application/json" };
       if (idToken) headers.Authorization = `Bearer ${idToken}`;
-      const res = await fetch("/api/v3/document-analyze", {
+      const res = await fetch(apiUrl("/api/v3/document-analyze"), {
         method: "POST",
         headers,
         body: JSON.stringify({

@@ -1,5 +1,6 @@
 import { Check, Copy, Laptop, Link2, Send, Smartphone, X } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { apiUrl } from "../lib/apiClient";
 import { Language } from "../types";
 
 interface PairedDevice {
@@ -101,7 +102,7 @@ export function DevicesPairingView({
   const handleCreate = async () => {
     setNotice(null);
     try {
-      const res = await fetch("/api/pairing/create", {
+      const res = await fetch(apiUrl("/api/pairing/create"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ deviceId, deviceName, deviceType }),
@@ -120,7 +121,7 @@ export function DevicesPairingView({
     e.preventDefault();
     setNotice(null);
     try {
-      const res = await fetch("/api/pairing/join", {
+      const res = await fetch(apiUrl("/api/pairing/join"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -145,7 +146,7 @@ export function DevicesPairingView({
     e.preventDefault();
     if (!activeRoomCode || !msgText.trim()) return;
     try {
-      const res = await fetch(`/api/pairing/${activeRoomCode}/send`, {
+      const res = await fetch(apiUrl(`/api/pairing/${activeRoomCode}/send`), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ deviceId, kind: msgKind, text: msgText.trim() }),

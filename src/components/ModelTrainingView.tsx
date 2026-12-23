@@ -19,6 +19,7 @@ import {
   exportOllamaModelfile,
   parseFriendActionBlocks,
 } from "../lib/appOperations";
+import { apiUrl } from "../lib/apiClient";
 import { getCurrentIdToken } from "../lib/firebaseAuth";
 import {
   FriendActionName,
@@ -181,7 +182,7 @@ export function ModelTrainingView({
           params: ex.expectedAction?.params,
         }));
 
-      const res = await fetch("/api/assistant/plan-action", {
+      const res = await fetch(apiUrl("/api/assistant/plan-action"), {
         method: "POST",
         headers,
         body: JSON.stringify({

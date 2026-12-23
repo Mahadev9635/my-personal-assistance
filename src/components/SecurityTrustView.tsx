@@ -1,5 +1,6 @@
 import { ShieldAlert, ShieldCheck } from "lucide-react";
 import { ApprovalPolicy, AuditLogEntry, Language } from "../types";
+import { OwnerAccessPanel } from "./OwnerAccessPanel";
 
 interface SecurityTrustViewProps {
   language: Language;
@@ -75,6 +76,9 @@ export function SecurityTrustView({
           </p>
         </div>
       </section>
+
+      {/* Owner-only Approved User Access Panel (hidden from regular users) */}
+      {isDeveloper && <OwnerAccessPanel language={language} />}
 
       {/* Permission Policy Table */}
       <section className="bg-white dark:bg-[#111827] border border-[#E2E8F0] dark:border-[#1E293B] rounded-xl overflow-hidden">

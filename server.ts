@@ -16,6 +16,16 @@ const OWNER_ADMIN_EMAIL = (process.env.OWNER_ADMIN_EMAIL || "nishantagnihotri89@
   .trim()
   .toLowerCase();
 
+const SESSION_SECRET =
+  (process.env.SESSION_SECRET || "").trim() || crypto.randomBytes(32).toString("hex");
+
+const ALLOWED_ORIGINS = new Set(
+  (process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((o) => o.trim().replace(/\/+$/, ""))
+    .filter(Boolean),
+);
+
 function loadFirebaseWebApiKey(): string {
   try {
     const cfgPath = path.resolve(__dirname, "firebase-applet-config.json");
@@ -33,22 +43,154 @@ const FIREBASE_WEB_API_KEY = loadFirebaseWebApiKey();
 
 interface VerifiedCaller {
   uid: string;
+  contactKey: string;
+  displayName: string;
   email: string;
   emailVerified: boolean;
   role: "developer" | "user";
+  authMethod: "google" | "access_code";
+  approved: boolean;
 }
 
+interface ManagedAccessUser {
+  internalId: string; // Never exposed raw to any user or non-owner route
+  ref: string; // Opaque admin handle for approve/revoke actions only
+  contactKey: string; // Non-secret public room routing key for Messenger
+  displayName: string;
+  note: string;
+  status: "pending" | "approved" | "revoked";
+  codeHash: string | null; // SHA-256 hex digest of owner-issued private Access Code
+  sessionVersion: number;
+  createdAt: string;
+  approvedAt?: string;
+  lastSeen: number;
+}
+
+const managedUsersByRef = new Map<string, ManagedAccessUser>();
+const ownerLastSeen = new Map<string, number>();
+const signinAttemptsByIp = new Map<string, { count: number; resetAt: number }>();
+
+function hashOpaqueValue(value: string): string {
+  return crypto.createHash("sha256").update(value).digest("hex");
+}
+
+function timingSafeHexEqual(a: string, b: string): boolean {
+  try {
+    const bufA = Buffer.from(a, "hex");
+    const bufB = Buffer.from(b, "hex");
+    if (bufA.length !== bufB.length) return false;
+    return crypto.timingSafeEqual(bufA, bufB);
+  } catch {
+    return false;
+  }
+}
+
+function generatePrivateAccessCode(): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const pick = (n: number) => {
+    const bytes = crypto.randomBytes(n);
+    let out = "";
+    for (let i = 0; i < n; i++) out += chars[bytes[i] % chars.length];
+    return out;
+  };
+  return `FAI-${pick(4)}-${pick(4)}-${pick(4)}`;
+}
+
+function normalizeAccessCode(raw: string): string {
+  return raw.trim().toUpperCase().replace(/\s+/g, "");
+}
+
+function signAccessSession(userRef: string, sessionVersion: number): string {
+  const exp = Date.now() + 7 * 24 * 60 * 60 * 1000;
+  const payload = Buffer.from(JSON.stringify({ r: userRef, v: sessionVersion, e: exp })).toString(
+    "base64url",
+  );
+  const sig = crypto
+    .createHmac("sha256", SESSION_SECRET)
+    .update(payload)
+    .digest("base64url");
+  return `fai_sess.${payload}.${sig}`;
+}
+
+function verifyAccessSessionToken(token: string): ManagedAccessUser | null {
+  if (!token.startsWith("fai_sess.")) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [, payload, sig] = parts;
+  const expectedSig = crypto
+    .createHmac("sha256", SESSION_SECRET)
+    .update(payload)
+    .digest("base64url");
+  const sigBuf = Buffer.from(sig);
+  const expBuf = Buffer.from(expectedSig);
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return null;
+  }
+  try {
+    const decoded = JSON.parse(Buffer.from(payload, "base64url").toString("utf-8")) as {
+      r?: string;
+      v?: number;
+      e?: number;
+    };
+    if (!decoded.r || typeof decoded.e !== "number" || decoded.e < Date.now()) {
+      return null;
+    }
+    const user = managedUsersByRef.get(decoded.r);
+    if (!user || user.status !== "approved" || user.sessionVersion !== decoded.v) {
+      return null;
+    }
+    user.lastSeen = Date.now();
+    return user;
+  } catch {
+    return null;
+  }
+}
+
+const OWNER_CONTACT_KEY = "owner";
 const tokenCache = new Map<string, { caller: VerifiedCaller; expiresAt: number }>();
+
+function checkSigninRateLimit(ip: string): boolean {
+  const now = Date.now();
+  const entry = signinAttemptsByIp.get(ip);
+  if (!entry || entry.resetAt <= now) {
+    signinAttemptsByIp.set(ip, { count: 1, resetAt: now + 60_000 });
+    return true;
+  }
+  if (entry.count >= 12) return false;
+  entry.count += 1;
+  return true;
+}
 
 async function verifyRequestCaller(req: Request): Promise<VerifiedCaller | null> {
   const authHeader = req.headers.authorization || "";
   if (!authHeader.startsWith("Bearer ")) return null;
-  const idToken = authHeader.slice(7).trim();
-  if (!idToken || idToken.length < 20 || !FIREBASE_WEB_API_KEY) return null;
+  const rawToken = authHeader.slice(7).trim();
+  if (!rawToken || rawToken.length < 16) return null;
 
-  const cacheKey = crypto.createHash("sha256").update(idToken).digest("hex");
+  // 1. Check Owner-issued opaque Access Code session token (HMAC-signed, server-verified)
+  if (rawToken.startsWith("fai_sess.")) {
+    const user = verifyAccessSessionToken(rawToken);
+    if (!user) return null;
+    return {
+      uid: user.internalId,
+      contactKey: user.contactKey,
+      displayName: user.displayName,
+      email: "",
+      emailVerified: false,
+      role: "user",
+      authMethod: "access_code",
+      approved: true,
+    };
+  }
+
+  // 2. Otherwise verify Firebase ID token (Google Sign-In)
+  if (!FIREBASE_WEB_API_KEY) return null;
+  const cacheKey = hashOpaqueValue(rawToken);
   const cached = tokenCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
+    if (cached.caller.role === "developer") {
+      ownerLastSeen.set(OWNER_CONTACT_KEY, Date.now());
+    }
     return cached.caller;
   }
 
@@ -58,24 +200,44 @@ async function verifyRequestCaller(req: Request): Promise<VerifiedCaller | null>
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ idToken }),
+        body: JSON.stringify({ idToken: rawToken }),
       },
     );
     if (!res.ok) return null;
     const data = (await res.json()) as {
-      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        displayName?: string;
+      }>;
     };
     const u = data.users?.[0];
     if (!u?.localId || !u.email) return null;
 
     const normalizedEmail = u.email.trim().toLowerCase();
-    const isDeveloper = Boolean(u.emailVerified) && normalizedEmail === OWNER_ADMIN_EMAIL;
+    const isOwner = Boolean(u.emailVerified) && normalizedEmail === OWNER_ADMIN_EMAIL;
+    const displayName = isOwner
+      ? "Nishant Agnihotri"
+      : (u.displayName || u.email.split("@")[0] || "Member").slice(0, 50);
+
+    // Non-owner Google users are only marked approved in Messenger if Owner explicitly approved them or via code.
     const caller: VerifiedCaller = {
       uid: u.localId,
+      contactKey: isOwner
+        ? OWNER_CONTACT_KEY
+        : `g_${hashOpaqueValue(u.localId).slice(0, 12)}`,
+      displayName,
       email: u.email,
       emailVerified: Boolean(u.emailVerified),
-      role: isDeveloper ? "developer" : "user",
+      role: isOwner ? "developer" : "user",
+      authMethod: "google",
+      approved: isOwner,
     };
+
+    if (isOwner) {
+      ownerLastSeen.set(OWNER_CONTACT_KEY, Date.now());
+    }
 
     tokenCache.set(cacheKey, { caller, expiresAt: Date.now() + 60_000 });
     if (tokenCache.size > 200) {
@@ -94,11 +256,160 @@ async function requireDeveloper(req: Request, res: Response): Promise<VerifiedCa
   const caller = await verifyRequestCaller(req);
   if (!caller || caller.role !== "developer") {
     res.status(403).json({
-      error: "Developer access required. Please sign in with the authorized owner account.",
+      error: "Owner authorization required for this action.",
     });
     return null;
   }
   return caller;
+}
+
+async function requireApprovedUser(req: Request, res: Response): Promise<VerifiedCaller | null> {
+  const caller = await verifyRequestCaller(req);
+  if (!caller || !caller.approved) {
+    res.status(401).json({
+      error: "Please sign in with your approved access code to use FRIEND Messenger.",
+    });
+    return null;
+  }
+  return caller;
+}
+
+// ---------- Real Server-Authoritative FRIEND Messenger Store ----------
+interface MessengerMsgRecord {
+  id: string;
+  roomKey: string;
+  senderKey: string;
+  senderName: string;
+  text: string;
+  createdAt: number;
+}
+
+interface MessengerStatusRecord {
+  id: string;
+  authorKey: string;
+  authorName: string;
+  text: string;
+  bgColor: string;
+  imageDataUrl?: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
+type CallSignalKind = "ring" | "accept" | "decline" | "offer" | "answer" | "ice" | "hangup";
+
+interface CallSignalRecord {
+  id: string;
+  callId: string;
+  fromKey: string;
+  fromName: string;
+  toKey: string;
+  kind: CallSignalKind;
+  mediaType: "audio" | "video";
+  payload?: unknown;
+  createdAt: number;
+}
+
+const COMMUNITY_ROOM_KEY = "community";
+const STATUS_TTL_MS = 24 * 60 * 60 * 1000;
+const CALL_SIGNAL_TTL_MS = 2 * 60 * 1000;
+
+const messengerMessages = new Map<string, MessengerMsgRecord[]>();
+const messengerStatuses: MessengerStatusRecord[] = [];
+const pendingCallSignals: CallSignalRecord[] = [];
+const sseClientsByContact = new Map<string, Set<Response>>();
+const streamTickets = new Map<string, { contactKey: string; expiresAt: number }>();
+
+function makeDirectRoomKey(keyA: string, keyB: string): string {
+  const [first, second] = [keyA, keyB].sort();
+  return `direct:${first}:${second}`;
+}
+
+function canAccessRoom(roomKey: string, contactKey: string): boolean {
+  if (roomKey === COMMUNITY_ROOM_KEY) return true;
+  if (!roomKey.startsWith("direct:")) return false;
+  const parts = roomKey.split(":");
+  if (parts.length !== 3) return false;
+  return parts[1] === contactKey || parts[2] === contactKey;
+}
+
+function pushSseEvent(contactKey: string, event: string, data: unknown) {
+  const clients = sseClientsByContact.get(contactKey);
+  if (!clients || clients.size === 0) return;
+  const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+  for (const client of clients) {
+    if (!client.writableEnded) {
+      client.write(frame);
+    }
+  }
+}
+
+function broadcastSseEvent(event: string, data: unknown) {
+  for (const contactKey of sseClientsByContact.keys()) {
+    pushSseEvent(contactKey, event, data);
+  }
+}
+
+function pruneMessengerData() {
+  const now = Date.now();
+  while (messengerStatuses.length > 0 && messengerStatuses[0].expiresAt <= now) {
+    messengerStatuses.shift();
+  }
+  for (let i = pendingCallSignals.length - 1; i >= 0; i--) {
+    if (now - pendingCallSignals[i].createdAt > CALL_SIGNAL_TTL_MS) {
+      pendingCallSignals.splice(i, 1);
+    }
+  }
+  for (const [ticket, info] of streamTickets.entries()) {
+    if (info.expiresAt <= now) streamTickets.delete(ticket);
+  }
+}
+
+function getApprovedContacts(selfKey: string) {
+  const now = Date.now();
+  const ONLINE_WINDOW = 2 * 60 * 1000;
+  const list: Array<{
+    contactKey: string;
+    displayName: string;
+    online: boolean;
+    lastSeen: number;
+    isSelf: boolean;
+  }> = [];
+
+  const ownerSeen = ownerLastSeen.get(OWNER_CONTACT_KEY) || 0;
+  const ownerOnline =
+    (sseClientsByContact.get(OWNER_CONTACT_KEY)?.size || 0) > 0 ||
+    now - ownerSeen < ONLINE_WINDOW;
+  list.push({
+    contactKey: OWNER_CONTACT_KEY,
+    displayName: "Nishant Agnihotri",
+    online: ownerOnline,
+    lastSeen: ownerSeen || now,
+    isSelf: selfKey === OWNER_CONTACT_KEY,
+  });
+
+  for (const user of managedUsersByRef.values()) {
+    if (user.status !== "approved") continue;
+    const isOnline =
+      (sseClientsByContact.get(user.contactKey)?.size || 0) > 0 ||
+      now - user.lastSeen < ONLINE_WINDOW;
+    list.push({
+      contactKey: user.contactKey,
+      displayName: user.displayName,
+      online: isOnline,
+      lastSeen: user.lastSeen,
+      isSelf: selfKey === user.contactKey,
+    });
+  }
+
+  return list;
+}
+
+function isContactApproved(contactKey: string): boolean {
+  if (contactKey === OWNER_CONTACT_KEY) return true;
+  for (const user of managedUsersByRef.values()) {
+    if (user.contactKey === contactKey && user.status === "approved") return true;
+  }
+  return false;
 }
 
 function getBuiltInClient(): GoogleGenAI {
@@ -510,20 +821,517 @@ function normalizeTurnsToInput(
 
 async function startServer() {
   const app = express();
+  app.set("trust proxy", 1);
+
+  // Strict configurable CORS allowlist for separate frontend/backend hosting
+  app.use((req, res, next) => {
+    const origin = (req.headers.origin || "").replace(/\/+$/, "");
+    if (origin && ALLOWED_ORIGINS.has(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
+      if (req.method === "OPTIONS") {
+        res.status(204).end();
+        return;
+      }
+    } else if (req.method === "OPTIONS" && origin) {
+      res.status(403).end();
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: "10mb" }));
 
   app.post("/api/auth/role", async (req: Request, res: Response) => {
     const caller = await verifyRequestCaller(req);
     if (!caller) {
-      res.json({ authenticated: false, role: "user", email: null });
+      res.json({
+        authenticated: false,
+        role: "user",
+        isOwner: false,
+        displayName: "",
+        status: "anonymous",
+      });
+      return;
+    }
+    // Never expose raw internal IDs or private emails for non-owner users
+    res.json({
+      authenticated: true,
+      role: caller.role,
+      isOwner: caller.role === "developer",
+      displayName: caller.displayName,
+      status: caller.approved ? "approved" : "pending",
+      authMethod: caller.authMethod,
+      contactKey: caller.contactKey,
+    });
+  });
+
+  // -------- Owner-Issued Hidden User Access ID Approval System --------
+  app.get("/api/access/me", async (req: Request, res: Response) => {
+    const caller = await verifyRequestCaller(req);
+    if (!caller) {
+      res.json({
+        authenticated: false,
+        displayName: "",
+        isOwner: false,
+        status: "anonymous",
+      });
       return;
     }
     res.json({
       authenticated: true,
-      role: caller.role,
-      email: caller.email,
-      emailVerified: caller.emailVerified,
+      displayName: caller.displayName,
+      isOwner: caller.role === "developer",
+      status: caller.approved ? "approved" : "pending",
+      authMethod: caller.authMethod,
+      contactKey: caller.contactKey,
     });
+  });
+
+  app.post("/api/access/request", (req: Request, res: Response) => {
+    const displayName =
+      typeof req.body?.displayName === "string" ? req.body.displayName.trim().slice(0, 60) : "";
+    const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 240) : "";
+    if (displayName.length < 2) {
+      res.status(400).json({ error: "Please enter your name (at least 2 characters)." });
+      return;
+    }
+    if (managedUsersByRef.size > 500) {
+      res.status(429).json({ error: "Access request queue is full. Please try again later." });
+      return;
+    }
+    const newUser: ManagedAccessUser = {
+      internalId: `u_${crypto.randomBytes(16).toString("hex")}`,
+      ref: `ref_${crypto.randomBytes(10).toString("hex")}`,
+      contactKey: `m_${crypto.randomBytes(6).toString("hex")}`,
+      displayName,
+      note,
+      status: "pending",
+      codeHash: null,
+      sessionVersion: 1,
+      createdAt: new Date().toISOString(),
+      lastSeen: 0,
+    };
+    managedUsersByRef.set(newUser.ref, newUser);
+    // Intentionally return NO internal ID, ref, or access code to the requester
+    res.json({
+      ok: true,
+      message: "Access request submitted. Only the owner can approve your account and issue your private access code.",
+    });
+  });
+
+  app.post("/api/access/signin-code", (req: Request, res: Response) => {
+    const ip = req.ip || req.socket.remoteAddress || "unknown";
+    if (!checkSigninRateLimit(ip)) {
+      res.status(429).json({ error: "Too many sign-in attempts. Please wait a minute and try again." });
+      return;
+    }
+    const rawCode = typeof req.body?.accessCode === "string" ? req.body.accessCode : "";
+    const normalized = normalizeAccessCode(rawCode);
+    if (normalized.length < 8 || normalized.length > 64) {
+      res.status(401).json({ error: "Invalid or unapproved access code." });
+      return;
+    }
+    const candidateHash = hashOpaqueValue(normalized);
+    let matched: ManagedAccessUser | null = null;
+    for (const user of managedUsersByRef.values()) {
+      if (user.status !== "approved" || !user.codeHash) continue;
+      if (timingSafeHexEqual(candidateHash, user.codeHash)) {
+        matched = user;
+        break;
+      }
+    }
+    if (!matched) {
+      res.status(401).json({ error: "Invalid, pending, or revoked access code." });
+      return;
+    }
+    matched.lastSeen = Date.now();
+    const sessionToken = signAccessSession(matched.ref, matched.sessionVersion);
+    // NEVER echo back the access code or internal hidden ID
+    res.json({
+      authenticated: true,
+      sessionToken,
+      displayName: matched.displayName,
+      isOwner: false,
+      status: "approved",
+      authMethod: "access_code",
+      contactKey: matched.contactKey,
+    });
+  });
+
+  app.post("/api/access/signout", async (req: Request, res: Response) => {
+    const caller = await verifyRequestCaller(req);
+    if (caller && caller.authMethod === "access_code") {
+      // Remove any open SSE streams for this contact
+      const clients = sseClientsByContact.get(caller.contactKey);
+      if (clients) {
+        for (const c of clients) {
+          if (!c.writableEnded) c.end();
+        }
+        sseClientsByContact.delete(caller.contactKey);
+      }
+    }
+    res.json({ ok: true });
+  });
+
+  // Owner-only user approval & hidden access code issuance
+  app.get("/api/admin/users", async (req: Request, res: Response) => {
+    if (!(await requireDeveloper(req, res))) return;
+    const now = Date.now();
+    const users = Array.from(managedUsersByRef.values())
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((u) => ({
+        ref: u.ref,
+        displayName: u.displayName,
+        status: u.status,
+        note: u.note,
+        createdAt: u.createdAt,
+        approvedAt: u.approvedAt,
+        hasCode: Boolean(u.codeHash),
+        online:
+          (sseClientsByContact.get(u.contactKey)?.size || 0) > 0 ||
+          now - u.lastSeen < 2 * 60 * 1000,
+      }));
+    res.json({ users });
+  });
+
+  app.post("/api/admin/users/issue", async (req: Request, res: Response) => {
+    if (!(await requireDeveloper(req, res))) return;
+    const displayName =
+      typeof req.body?.displayName === "string" ? req.body.displayName.trim().slice(0, 60) : "";
+    const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 240) : "";
+    if (displayName.length < 2) {
+      res.status(400).json({ error: "Display name is required." });
+      return;
+    }
+    const oneTimeCode = generatePrivateAccessCode();
+    const newUser: ManagedAccessUser = {
+      internalId: `u_${crypto.randomBytes(16).toString("hex")}`,
+      ref: `ref_${crypto.randomBytes(10).toString("hex")}`,
+      contactKey: `m_${crypto.randomBytes(6).toString("hex")}`,
+      displayName,
+      note,
+      status: "approved",
+      codeHash: hashOpaqueValue(normalizeAccessCode(oneTimeCode)),
+      sessionVersion: 1,
+      createdAt: new Date().toISOString(),
+      approvedAt: new Date().toISOString(),
+      lastSeen: 0,
+    };
+    managedUsersByRef.set(newUser.ref, newUser);
+    broadcastSseEvent("contacts_updated", { updatedAt: Date.now() });
+    // Returned strictly once to Owner so they can share privately; never stored in plaintext!
+    res.json({
+      oneTimeCode,
+      user: {
+        ref: newUser.ref,
+        displayName: newUser.displayName,
+        status: newUser.status,
+        note: newUser.note,
+        createdAt: newUser.createdAt,
+        approvedAt: newUser.approvedAt,
+        hasCode: true,
+        online: false,
+      },
+    });
+  });
+
+  app.post("/api/admin/users/:ref/decision", async (req: Request, res: Response) => {
+    if (!(await requireDeveloper(req, res))) return;
+    const user = managedUsersByRef.get(req.params.ref);
+    if (!user) {
+      res.status(404).json({ error: "User record not found." });
+      return;
+    }
+    const action = req.body?.decision === "approved" ? "approved" : req.body?.decision === "rotate" ? "rotate" : "revoked";
+    let oneTimeCode: string | null = null;
+
+    if (action === "approved") {
+      user.status = "approved";
+      user.approvedAt = new Date().toISOString();
+      if (!user.codeHash) {
+        oneTimeCode = generatePrivateAccessCode();
+        user.codeHash = hashOpaqueValue(normalizeAccessCode(oneTimeCode));
+      }
+    } else if (action === "rotate") {
+      user.status = "approved";
+      user.approvedAt = new Date().toISOString();
+      user.sessionVersion += 1;
+      oneTimeCode = generatePrivateAccessCode();
+      user.codeHash = hashOpaqueValue(normalizeAccessCode(oneTimeCode));
+      const clients = sseClientsByContact.get(user.contactKey);
+      if (clients) {
+        for (const c of clients) if (!c.writableEnded) c.end();
+        sseClientsByContact.delete(user.contactKey);
+      }
+    } else {
+      user.status = "revoked";
+      user.sessionVersion += 1;
+      const clients = sseClientsByContact.get(user.contactKey);
+      if (clients) {
+        for (const c of clients) if (!c.writableEnded) c.end();
+        sseClientsByContact.delete(user.contactKey);
+      }
+    }
+
+    broadcastSseEvent("contacts_updated", { updatedAt: Date.now() });
+    res.json({
+      oneTimeCode,
+      user: {
+        ref: user.ref,
+        displayName: user.displayName,
+        status: user.status,
+        note: user.note,
+        createdAt: user.createdAt,
+        approvedAt: user.approvedAt,
+        hasCode: Boolean(user.codeHash),
+        online: false,
+      },
+    });
+  });
+
+  // -------- Personal FRIEND Messenger (Chat, Status, WebRTC Call Signaling) --------
+  app.get("/api/messenger/contacts", async (req: Request, res: Response) => {
+    const caller = await requireApprovedUser(req, res);
+    if (!caller) return;
+    res.json({
+      selfContactKey: caller.contactKey,
+      contacts: getApprovedContacts(caller.contactKey),
+    });
+  });
+
+  // Issue a short-lived single-use SSE stream ticket so Bearer tokens never appear in query strings
+  app.post("/api/messenger/stream-ticket", async (req: Request, res: Response) => {
+    const caller = await requireApprovedUser(req, res);
+    if (!caller) return;
+    pruneMessengerData();
+    const ticket = crypto.randomBytes(24).toString("hex");
+    streamTickets.set(ticket, { contactKey: caller.contactKey, expiresAt: Date.now() + 30_000 });
+    res.json({ ticket });
+  });
+
+  app.get("/api/messenger/stream", (req: Request, res: Response) => {
+    pruneMessengerData();
+    const ticket = typeof req.query.ticket === "string" ? req.query.ticket : "";
+    const grant = streamTickets.get(ticket);
+    if (!grant || grant.expiresAt <= Date.now()) {
+      res.status(401).end();
+      return;
+    }
+    streamTickets.delete(ticket); // single-use
+    const contactKey = grant.contactKey;
+
+    res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+    res.setHeader("Cache-Control", "no-cache, no-transform");
+    res.setHeader("Connection", "keep-alive");
+    res.flushHeaders?.();
+
+    if (!sseClientsByContact.has(contactKey)) {
+      sseClientsByContact.set(contactKey, new Set());
+    }
+    sseClientsByContact.get(contactKey)!.add(res);
+    res.write(`event: ready\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+    broadcastSseEvent("contacts_updated", { updatedAt: Date.now() });
+
+    const keepAlive = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(": ping\n\n");
+      }
+    }, 20_000);
+
+    req.on("close", () => {
+      clearInterval(keepAlive);
+      const set = sseClientsByContact.get(contactKey);
+      if (set) {
+        set.delete(res);
+        if (set.size === 0) sseClientsByContact.delete(contactKey);
+      }
+      broadcastSseEvent("contacts_updated", { updatedAt: Date.now() });
+    });
+  });
+
+  app.get("/api/messenger/threads/:roomKey/messages", async (req: Request, res: Response) => {
+    const caller = await requireApprovedUser(req, res);
+    if (!caller) return;
+    const roomKey = decodeURIComponent(req.params.roomKey || "").trim();
+    if (!canAccessRoom(roomKey, caller.contactKey)) {
+      res.status(403).json({ error: "Access to this conversation is not permitted." });
+      return;
+    }
+    const items = (messengerMessages.get(roomKey) || []).slice(-120).map((m) => ({
+      ...m,
+      isMine: m.senderKey === caller.contactKey,
+    }));
+    res.json({ roomKey, messages: items });
+  });
+
+  app.post("/api/messenger/threads/:roomKey/messages", async (req: Request, res: Response) => {
+    const caller = await requireApprovedUser(req, res);
+    if (!caller) return;
+    const rawRoom = decodeURIComponent(req.params.roomKey || "").trim();
+    let roomKey = rawRoom;
+    // Allow sending to a peer contactKey cleanly by deriving canonical direct room key
+    if (rawRoom.startsWith("peer:")) {
+      const peerKey = rawRoom.slice(5);
+      if (!isContactApproved(peerKey)) {
+        res.status(404).json({ error: "Recipient is not an approved member." });
+        return;
+      }
+      roomKey = makeDirectRoomKey(caller.contactKey, peerKey);
+    }
+    if (!canAccessRoom(roomKey, caller.contactKey)) {
+      res.status(403).json({ error: "Access to this conversation is not permitted." });
+      return;
+    }
+    const text = typeof req.body?.text === "string" ? req.body.text.trim().slice(0, 2000) : "";
+    if (!text) {
+      res.status(400).json({ error: "Message cannot be empty." });
+      return;
+    }
+    const msg: MessengerMsgRecord = {
+      id: `mm-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`,
+      roomKey,
+      senderKey: caller.contactKey,
+      senderName: caller.displayName,
+      text,
+      createdAt: Date.now(),
+    };
+    const bucket = messengerMessages.get(roomKey) || [];
+    bucket.push(msg);
+    if (bucket.length > 200) bucket.splice(0, bucket.length - 200);
+    messengerMessages.set(roomKey, bucket);
+
+    if (roomKey === COMMUNITY_ROOM_KEY) {
+      broadcastSseEvent("message", msg);
+    } else {
+      const parts = roomKey.split(":");
+      const targetA = parts[1];
+      const targetB = parts[2];
+      pushSseEvent(targetA, "message", msg);
+      if (targetB !== targetA) pushSseEvent(targetB, "message", msg);
+    }
+    res.json({ message: { ...msg, isMine: true } });
+  });
+
+  app.get("/api/messenger/statuses", async (req: Request, res: Response) => {
+    const caller = await requireApprovedUser(req, res);
+    if (!caller) return;
+    pruneMessengerData();
+    const list = messengerStatuses
+      .slice()
+      .reverse()
+      .map((s) => ({ ...s, isMine: s.authorKey === caller.contactKey }));
+    res.json({ statuses: list });
+  });
+
+  app.post("/api/messenger/statuses", async (req: Request, res: Response) => {
+    const caller = await requireApprovedUser(req, res);
+    if (!caller) return;
+    pruneMessengerData();
+    const text = typeof req.body?.text === "string" ? req.body.text.trim().slice(0, 400) : "";
+    const rawBg = typeof req.body?.bgColor === "string" ? req.body.bgColor.trim() : "#1E40AF";
+    const bgColor = /^#[0-9A-Fa-f]{6}$/.test(rawBg) ? rawBg : "#1E40AF";
+    const imageDataUrl =
+      typeof req.body?.imageDataUrl === "string" &&
+      req.body.imageDataUrl.length < 2_800_000 &&
+      /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(req.body.imageDataUrl)
+        ? req.body.imageDataUrl
+        : undefined;
+
+    if (!text && !imageDataUrl) {
+      res.status(400).json({ error: "Please write a status update or attach a valid image." });
+      return;
+    }
+
+    const now = Date.now();
+    const item: MessengerStatusRecord = {
+      id: `st-${now}-${crypto.randomBytes(4).toString("hex")}`,
+      authorKey: caller.contactKey,
+      authorName: caller.displayName,
+      text,
+      bgColor,
+      imageDataUrl,
+      createdAt: now,
+      expiresAt: now + STATUS_TTL_MS,
+    };
+    messengerStatuses.push(item);
+    if (messengerStatuses.length > 60) messengerStatuses.shift();
+    broadcastSseEvent("status", { id: item.id, authorKey: item.authorKey, createdAt: now });
+    res.json({ status: { ...item, isMine: true } });
+  });
+
+  app.delete("/api/messenger/statuses/:id", async (req: Request, res: Response) => {
+    const caller = await requireApprovedUser(req, res);
+    if (!caller) return;
+    const idx = messengerStatuses.findIndex((s) => s.id === req.params.id);
+    if (idx < 0) {
+      res.status(404).json({ error: "Status update not found." });
+      return;
+    }
+    const target = messengerStatuses[idx];
+    if (target.authorKey !== caller.contactKey && caller.role !== "developer") {
+      res.status(403).json({ error: "You can only delete your own status updates." });
+      return;
+    }
+    messengerStatuses.splice(idx, 1);
+    broadcastSseEvent("status", { deletedId: req.params.id });
+    res.json({ ok: true });
+  });
+
+  app.post("/api/messenger/calls/signal", async (req: Request, res: Response) => {
+    const caller = await requireApprovedUser(req, res);
+    if (!caller) return;
+    pruneMessengerData();
+    const toKey = typeof req.body?.toKey === "string" ? req.body.toKey.trim() : "";
+    const callId = typeof req.body?.callId === "string" ? req.body.callId.trim().slice(0, 64) : "";
+    const allowedKinds = new Set<CallSignalKind>([
+      "ring",
+      "accept",
+      "decline",
+      "offer",
+      "answer",
+      "ice",
+      "hangup",
+    ]);
+    const kind = req.body?.kind as CallSignalKind;
+    const mediaType: "audio" | "video" = req.body?.mediaType === "video" ? "video" : "audio";
+    if (!toKey || !callId || !allowedKinds.has(kind)) {
+      res.status(400).json({ error: "Invalid call signaling payload." });
+      return;
+    }
+    if (toKey === caller.contactKey || !isContactApproved(toKey)) {
+      res.status(404).json({ error: "Call recipient is not available." });
+      return;
+    }
+
+    const evt: CallSignalRecord = {
+      id: `sig-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`,
+      callId,
+      fromKey: caller.contactKey,
+      fromName: caller.displayName,
+      toKey,
+      kind,
+      mediaType,
+      payload: req.body?.payload,
+      createdAt: Date.now(),
+    };
+    pendingCallSignals.push(evt);
+    if (pendingCallSignals.length > 200) pendingCallSignals.shift();
+    pushSseEvent(toKey, "call_signal", evt);
+    res.json({ ok: true, id: evt.id });
+  });
+
+  app.get("/api/messenger/calls/pending", async (req: Request, res: Response) => {
+    const caller = await requireApprovedUser(req, res);
+    if (!caller) return;
+    pruneMessengerData();
+    const since = Number(req.query.since) || 0;
+    const signals = pendingCallSignals.filter(
+      (s) => s.toKey === caller.contactKey && s.createdAt > since,
+    );
+    res.json({ signals });
   });
 
   app.get("/api/assistant/status", (_req: Request, res: Response) => {
