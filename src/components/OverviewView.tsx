@@ -12,6 +12,7 @@ import { FriendFeature, Language, NavSection, ReadinessStatus } from "../types";
 
 interface OverviewViewProps {
   language: Language;
+  isDeveloper: boolean;
   effectiveStatuses: Record<string, ReadinessStatus>;
   activeMemoryCount: number;
   pendingTaskCount: number;
@@ -22,6 +23,7 @@ interface OverviewViewProps {
 
 export function OverviewView({
   language,
+  isDeveloper,
   effectiveStatuses,
   activeMemoryCount,
   pendingTaskCount,
@@ -80,10 +82,14 @@ export function OverviewView({
             </button>
             <button
               type="button"
-              onClick={() => onNavigate("features")}
+              onClick={() => onNavigate(isDeveloper ? "features" : "search")}
               className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-[#0F172A] dark:text-[#E2E8F0] bg-white dark:bg-[#111827] border border-[#E2E8F0] dark:border-[#1E293B] hover:border-[#CBD5E1] dark:hover:border-[#334155] rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              {UI_TEXT.exploreFeatures[language]}
+              {isDeveloper
+                ? UI_TEXT.exploreFeatures[language]
+                : language === "hi"
+                  ? "पर्सनल सर्च खोलें"
+                  : "Open personal search"}
               <ArrowRight className="w-4 h-4" />
             </button>
           </div>
@@ -178,13 +184,15 @@ export function OverviewView({
                 : "Honest status, explicit permission boundaries, and quick Assistant workflows."}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate("features")}
-            className="text-sm font-medium text-[#1E40AF] dark:text-[#60A5FA] hover:underline whitespace-nowrap shrink-0"
-          >
-            {language === "hi" ? "सभी 26 देखें →" : "View all 26 →"}
-          </button>
+          {isDeveloper && (
+            <button
+              type="button"
+              onClick={() => onNavigate("features")}
+              className="text-sm font-medium text-[#1E40AF] dark:text-[#60A5FA] hover:underline whitespace-nowrap shrink-0"
+            >
+              {language === "hi" ? "सभी 26 देखें →" : "View all 26 →"}
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -231,13 +239,15 @@ export function OverviewView({
                 </div>
 
                 <div className="flex items-center gap-4 pt-4 mt-4 border-t border-[#E2E8F0] dark:border-[#1E293B]">
-                  <button
-                    type="button"
-                    onClick={() => onOpenFeature(feature)}
-                    className="text-xs font-medium text-[#0F172A] dark:text-[#F1F5F9] hover:text-[#1E40AF] dark:hover:text-[#60A5FA] whitespace-nowrap"
-                  >
-                    {language === "hi" ? "विवरण देखें" : "Inspect details"}
-                  </button>
+                  {isDeveloper && (
+                    <button
+                      type="button"
+                      onClick={() => onOpenFeature(feature)}
+                      className="text-xs font-medium text-[#0F172A] dark:text-[#F1F5F9] hover:text-[#1E40AF] dark:hover:text-[#60A5FA] whitespace-nowrap"
+                    >
+                      {language === "hi" ? "विवरण देखें" : "Inspect details"}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() =>
@@ -283,13 +293,15 @@ export function OverviewView({
                     ? "7 लक्षित प्लेटफ़ॉर्म कवरेज"
                     : "7 intended platforms"}
                 </h2>
-                <button
-                  type="button"
-                  onClick={() => onNavigate("platforms")}
-                  className="text-xs font-medium text-[#1E40AF] dark:text-[#60A5FA] hover:underline whitespace-nowrap"
-                >
-                  {language === "hi" ? "रोडमैप खोलें →" : "Open matrix →"}
-                </button>
+                {isDeveloper && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate("platforms")}
+                    className="text-xs font-medium text-[#1E40AF] dark:text-[#60A5FA] hover:underline whitespace-nowrap"
+                  >
+                    {language === "hi" ? "रोडमैप खोलें →" : "Open matrix →"}
+                  </button>
+                )}
               </div>
               <div className="mt-4 divide-y divide-[#F1F5F9] dark:divide-[#1E293B]">
                 {PLATFORMS.slice(0, 4).map((p) => {
@@ -378,6 +390,17 @@ export function OverviewView({
           </div>
         </div>
       </section>
+
+      <footer className="pt-4 border-t border-[#E2E8F0] dark:border-[#1E293B] flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
+        <span>FRIEND AI — {UI_TEXT.tagline[language]}</span>
+        <button
+          type="button"
+          onClick={() => onNavigate("about")}
+          className="font-medium text-[#0F172A] dark:text-[#E2E8F0] hover:text-[#1E40AF] dark:hover:text-[#60A5FA]"
+        >
+          Creator & Developer: Nishant Agnihotri
+        </button>
+      </footer>
     </div>
   );
 }

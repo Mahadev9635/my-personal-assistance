@@ -3,10 +3,25 @@ export type Language = "en" | "hi";
 export type NavSection =
   | "overview"
   | "assistant"
+  | "gmail"
+  | "whatsapp"
+  | "devices"
+  | "cloud"
+  | "cctv"
+  | "social"
+  | "updates"
+  | "orchestrator"
+  | "documents"
+  | "business"
+  | "search"
+  | "v3hub"
+  | "diagnostics"
   | "features"
   | "platforms"
   | "memory"
-  | "security";
+  | "security"
+  | "training"
+  | "about";
 
 export type ReadinessStatus =
   | "recorded_pass"
@@ -14,6 +29,34 @@ export type ReadinessStatus =
   | "pending_verification"
   | "planned"
   | "not_configured";
+
+export type V3LifecycleStage =
+  | "PLANNED"
+  | "IMPLEMENTED"
+  | "CONFIGURED"
+  | "UNIT_TESTED"
+  | "INTEGRATION_TESTED"
+  | "VERIFIED"
+  | "PRODUCTION_READY";
+
+export type InferenceMode = "cloud" | "local" | "hybrid";
+
+export interface V3DomainSpec {
+  id: string;
+  order: number;
+  titleEn: string;
+  titleHi: string;
+  stage: V3LifecycleStage;
+  inference: InferenceMode;
+  dependencies: string[];
+  apiContract: string;
+  dataModel: string;
+  ownerMaintenanceEn: string;
+  ownerMaintenanceHi: string;
+  evidenceEn: string;
+  evidenceHi: string;
+  linkedSection?: NavSection;
+}
 
 export type FeatureCategory =
   | "Intelligence"
@@ -38,7 +81,7 @@ export interface FriendFeature {
   guardrailEn?: string;
   assistantPromptEn: string;
   assistantPromptHi: string;
-  assistantMode: "general" | "translate" | "draft" | "planner" | "technical";
+  assistantMode: "general" | "translate" | "draft" | "planner" | "technical" | "social" | "whatsapp";
   webDemoAvailable: boolean;
 }
 
@@ -80,7 +123,9 @@ export interface ChatMessage {
   text: string;
   imagePreview?: string;
   timestamp: string;
+  tier?: "standard" | "premium";
   error?: boolean;
+  actions?: FriendActionInstance[];
 }
 
 export interface ApprovalPolicy {
@@ -97,6 +142,156 @@ export interface AuditLogEntry {
   id: string;
   timestamp: string;
   action: string;
-  decision: "Approved" | "Denied" | "Policy Updated" | "Note Saved" | "Task Added" | "Status Updated";
+  decision:
+    | "Approved"
+    | "Denied"
+    | "Policy Updated"
+    | "Note Saved"
+    | "Task Added"
+    | "Status Updated"
+    | "Skill Installed"
+    | "Email Sent"
+    | "Email Trashed"
+    | "File Saved"
+    | "CCTV Snapshot"
+    | "Backup Created"
+    | "Rollback Executed"
+    | "Finance Logged"
+    | "CRM Updated"
+    | "Action Executed";
   detail: string;
 }
+
+export interface CustomSkill {
+  id: string;
+  name: string;
+  category: "Assistant" | "Productivity" | "Communication" | "Security" | "Social" | "Devices";
+  description: string;
+  starterPrompt: string;
+  systemInstruction: string;
+  safetyNote: string;
+  version: string;
+  installedAt: string;
+  enabled: boolean;
+}
+
+export interface WhatsAppContact {
+  id: string;
+  name: string;
+  phone: string;
+  note: string;
+}
+
+export interface SocialDraft {
+  id: string;
+  platform: "Instagram" | "YouTube" | "WhatsApp Status" | "X / Twitter" | "LinkedIn";
+  topic: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface CctvAlertLog {
+  id: string;
+  timestamp: string;
+  motionScore: number;
+  note: string;
+  cameraName?: string;
+}
+
+export type CctvCameraKind = "device" | "http_mjpeg" | "rtsp_bridge";
+
+export interface CctvCameraSource {
+  id: string;
+  name: string;
+  location: string;
+  kind: CctvCameraKind;
+  streamUrl?: string;
+  deviceId?: string;
+  refreshSeconds?: number;
+  addedAt: string;
+}
+
+export interface FinanceEntry {
+  id: string;
+  type: "income" | "expense";
+  amount: number;
+  category: string;
+  note: string;
+  date: string;
+}
+
+export interface CrmProject {
+  id: string;
+  name: string;
+  client: string;
+  stage: "Lead" | "Active" | "Review" | "Done";
+  valueLabel: string;
+  nextStep: string;
+}
+
+export interface BackupSnapshot {
+  id: string;
+  createdAt: string;
+  label: string;
+  sizeBytes: number;
+  payload: string;
+}
+
+export type ModelProviderKind = "builtin" | "custom";
+
+export interface ModelProviderConfig {
+  provider: ModelProviderKind;
+  customModelName: string;
+  customEndpointUrl: string;
+}
+
+export type FriendActionName =
+  | "navigate_section"
+  | "get_workspace_summary"
+  | "add_memory"
+  | "add_task"
+  | "complete_task"
+  | "add_finance_entry"
+  | "add_crm_project"
+  | "save_social_draft"
+  | "add_whatsapp_contact"
+  | "add_cctv_camera"
+  | "toggle_language"
+  | "toggle_theme"
+  | "open_gmail_draft"
+  | "queue_pc_command"
+  | "create_backup";
+
+export interface FriendActionInstance {
+  id: string;
+  action: FriendActionName;
+  params: Record<string, unknown>;
+  reason: string;
+  status: "pending" | "executed" | "cancelled" | "blocked";
+  resultMessage?: string;
+}
+
+export type TrainingCategory =
+  | "identity"
+  | "navigation"
+  | "memory_tasks"
+  | "communication"
+  | "finance_crm"
+  | "devices_cctv"
+  | "safety"
+  | "developer";
+
+export interface TrainingExample {
+  id: string;
+  category: TrainingCategory;
+  language: "en" | "hi" | "hinglish";
+  userPrompt: string;
+  assistantReply: string;
+  expectedAction?: {
+    action: FriendActionName;
+    params: Record<string, unknown>;
+  };
+  enabled: boolean;
+  isCustom?: boolean;
+}
+

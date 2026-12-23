@@ -3,6 +3,7 @@ import { ApprovalPolicy, AuditLogEntry, Language } from "../types";
 
 interface SecurityTrustViewProps {
   language: Language;
+  isDeveloper: boolean;
   policies: ApprovalPolicy[];
   auditLogs: AuditLogEntry[];
   onChangePolicy: (id: string, policy: ApprovalPolicy["policy"]) => void;
@@ -16,6 +17,7 @@ const POLICY_LABELS: Record<ApprovalPolicy["policy"], Record<Language, string>> 
 
 export function SecurityTrustView({
   language,
+  isDeveloper,
   policies,
   auditLogs,
   onChangePolicy,
@@ -100,22 +102,28 @@ export function SecurityTrustView({
                 </p>
               </div>
 
-              <div className="flex items-center p-1 bg-[#F1F5F9] dark:bg-[#0B0F17] rounded-lg shrink-0 self-start sm:self-center">
-                {(["always_ask", "read_only", "blocked"] as const).map((level) => (
-                  <button
-                    key={level}
-                    type="button"
-                    onClick={() => onChangePolicy(item.id, level)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap transition-colors ${
-                      item.policy === level
-                        ? "bg-white dark:bg-[#1E293B] text-[#0F172A] dark:text-[#F8FAFC] shadow-sm"
-                        : "text-[#64748B] dark:text-[#94A3B8]"
-                    }`}
-                  >
-                    {POLICY_LABELS[level][language]}
-                  </button>
-                ))}
-              </div>
+              {isDeveloper ? (
+                <div className="flex items-center p-1 bg-[#F1F5F9] dark:bg-[#0B0F17] rounded-lg shrink-0 self-start sm:self-center">
+                  {(["always_ask", "read_only", "blocked"] as const).map((level) => (
+                    <button
+                      key={level}
+                      type="button"
+                      onClick={() => onChangePolicy(item.id, level)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap transition-colors ${
+                        item.policy === level
+                          ? "bg-white dark:bg-[#1E293B] text-[#0F172A] dark:text-[#F8FAFC] shadow-sm"
+                          : "text-[#64748B] dark:text-[#94A3B8]"
+                      }`}
+                    >
+                      {POLICY_LABELS[level][language]}
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <span className="px-3 py-1 text-xs font-medium text-[#475569] dark:text-[#CBD5E1] bg-[#F1F5F9] dark:bg-[#0B0F17] rounded-lg shrink-0 self-start sm:self-center">
+                  {POLICY_LABELS[item.policy][language]}
+                </span>
+              )}
             </div>
           ))}
         </div>

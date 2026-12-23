@@ -1,16 +1,31 @@
 import {
+  CheckCircle2,
   Image as ImageIcon,
   Mic,
   MicOff,
+  Play,
   RotateCcw,
   Send,
+  ShieldAlert,
   Volume2,
   VolumeX,
   X,
+  XCircle,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { UI_TEXT } from "../data/translations";
-import { ChatMessage, Language, MemoryItem, NavSection } from "../types";
+import { OPERATION_BY_NAME, parseFriendActionBlocks } from "../lib/appOperations";
+import { getCurrentIdToken } from "../lib/firebaseAuth";
+import {
+  ChatMessage,
+  CustomSkill,
+  FriendActionInstance,
+  Language,
+  MemoryItem,
+  ModelProviderConfig,
+  NavSection,
+  TrainingExample,
+} from "../types";
 
 interface SpeechRecognitionEventLike {
   results: {
@@ -33,16 +48,34 @@ interface SpeechRecognitionLike {
   onend: (() => void) | null;
 }
 
-type AssistantMode = "general" | "translate" | "draft" | "planner" | "technical";
+type AssistantMode =
+  | "general"
+  | "translate"
+  | "draft"
+  | "planner"
+  | "technical"
+  | "social"
+  | "whatsapp";
 
 interface AssistantViewProps {
   language: Language;
   messages: ChatMessage[];
   setMessages: React.Dispatch<React.SetStateAction<ChatMessage[]>>;
   memories: MemoryItem[];
-  pendingPrompt: { text: string; mode: AssistantMode; nonce: number } | null;
+  customSkills: CustomSkill[];
+  pendingPrompt: {
+    text: string;
+    mode: AssistantMode;
+    skillId?: string;
+    nonce: number;
+  } | null;
   onConsumePendingPrompt: () => void;
   onNavigate: (section: NavSection) => void;
+  modelConfig: ModelProviderConfig;
+  onChangeModelConfig: (next: ModelProviderConfig) => void;
+  isDeveloper: boolean;
+  trainingExamples: TrainingExample[];
+  onExecuteAction: (action: FriendActionInstance) => { ok: boolean; message: string };
 }
 
 const MODE_OPTIONS: Array<{
@@ -55,18 +88,20 @@ const MODE_OPTIONS: Array<{
   { id: "draft", labelEn: "Draft", labelHi: "ड्राफ्ट" },
   { id: "planner", labelEn: "Planner", labelHi: "प्लानर" },
   { id: "technical", labelEn: "Technical", labelHi: "तकनीकी" },
+  { id: "social", labelEn: "Social", labelHi: "सोशल" },
+  { id: "whatsapp", labelEn: "WhatsApp", labelHi: "WhatsApp" },
 ];
 
 const QUICK_STARTERS: Record<Language, Array<{ label: string; prompt: string; mode: AssistantMode }>> = {
   en: [
     {
       label: "Explain platform readiness honestly",
-      prompt: "Summarize what is recorded as PASS versus still pending verification in FRIEND AI.",
+      prompt: "Summarize what is live now inside FRIEND AI versus what requires external configuration.",
       mode: "general",
     },
     {
       label: "Translate English to natural Hindi",
-      prompt: "Translate into natural Hindi: 'Every PC automation action waits for your approval before running.'",
+      prompt: "Translate into natural Hindi: 'Every Gmail send and PC automation action waits for your approval first.'",
       mode: "translate",
     },
     {
@@ -75,20 +110,20 @@ const QUICK_STARTERS: Record<Language, Array<{ label: string; prompt: string; mo
       mode: "draft",
     },
     {
-      label: "Plan my verification checklist",
-      prompt: "Build a 5-step checklist to audit Phone-PC pairing and backup rollback readiness.",
-      mode: "planner",
+      label: "Write a WhatsApp Status",
+      prompt: "Write a short, warm WhatsApp Status line in Hinglish about building my own personal AI workspace.",
+      mode: "whatsapp",
     },
   ],
   hi: [
     {
       label: "आज के काम की योजना बनाएँ",
-      prompt: "मेरे लिए Windows टेस्टिंग और Android OTP बैकएंड की समीक्षा हेतु एक सरल दैनिक योजना बनाओ।",
+      prompt: "मेरे लिए Gmail रिव्यू, फ़ोन-लैपटॉप सिंक और Windows टेस्टिंग की सरल दैनिक योजना बनाओ।",
       mode: "planner",
     },
     {
       label: "English से सहज हिंदी अनुवाद",
-      prompt: "सहज हिंदी में अनुवाद करो: 'Every PC automation action waits for your approval before running.'",
+      prompt: "सहज हिंदी में अनुवाद करो: 'Every Gmail send and PC automation action waits for your approval first.'",
       mode: "translate",
     },
     {
@@ -97,9 +132,9 @@ const QUICK_STARTERS: Record<Language, Array<{ label: string; prompt: string; mo
       mode: "draft",
     },
     {
-      label: "Windows सुरक्षित चेकलिस्ट",
-      prompt: "Windows PC पर डिस्क और सिस्टम स्थिति देखने के लिए read-only PowerShell कमांड की सुरक्षित सूची दो।",
-      mode: "technical",
+      label: "WhatsApp स्टेटस लाइन",
+      prompt: "अपना खुद का पर्सनल AI सिस्टम बनाने पर एक अच्छी सी हिंदी/Hinglish WhatsApp स्टेटस लाइन लिखो।",
+      mode: "whatsapp",
     },
   ],
 };
@@ -113,12 +148,20 @@ export function AssistantView({
   messages,
   setMessages,
   memories,
+  customSkills,
   pendingPrompt,
   onConsumePendingPrompt,
   onNavigate,
+  modelConfig,
+  onChangeModelConfig,
+  isDeveloper,
+  trainingExamples,
+  onExecuteAction,
 }: AssistantViewProps) {
   const [input, setInput] = useState("");
   const [mode, setMode] = useState<AssistantMode>("general");
+  const [tier, setTier] = useState<"standard" | "premium">("premium");
+  const [activeSkillId, setActiveSkillId] = useState<string>("");
   const [isStreaming, setIsStreaming] = useState(false);
   const [voiceActive, setVoiceActive] = useState(false);
   const [speakReplies, setSpeakReplies] = useState(false);
@@ -136,6 +179,8 @@ export function AssistantView({
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
   const activeMemories = memories.filter((m) => m.includeInAssistant);
+  const enabledSkills = customSkills.filter((s) => s.enabled);
+  const selectedSkill = enabledSkills.find((s) => s.id === activeSkillId) || null;
 
   useEffect(() => {
     fetch("/api/assistant/status")
@@ -152,6 +197,9 @@ export function AssistantView({
     if (pendingPrompt) {
       setMode(pendingPrompt.mode);
       setInput(pendingPrompt.text);
+      if (pendingPrompt.skillId) {
+        setActiveSkillId(pendingPrompt.skillId);
+      }
       onConsumePendingPrompt();
     }
   }, [pendingPrompt, onConsumePendingPrompt]);
@@ -227,9 +275,7 @@ export function AssistantView({
     } catch {
       setVoiceActive(false);
       setVoiceNotice(
-        language === "hi"
-          ? "वॉइस इनपुट शुरू नहीं हो सका।"
-          : "Unable to start voice input.",
+        language === "hi" ? "वॉइस इनपुट शुरू नहीं हो सका।" : "Unable to start voice input.",
       );
     }
   };
@@ -288,6 +334,7 @@ export function AssistantView({
       role: "assistant",
       text: "",
       timestamp: formatTime(),
+      tier,
     };
 
     const historyPayload = messages
@@ -305,14 +352,33 @@ export function AssistantView({
     let fullReply = "";
 
     try {
+      const idToken = await getCurrentIdToken();
+      const reqHeaders: Record<string, string> = { "Content-Type": "application/json" };
+      if (idToken) reqHeaders.Authorization = `Bearer ${idToken}`;
+
+      const activeFewShot = [...trainingExamples]
+        .filter((ex) => ex.enabled)
+        .sort((a, b) => Number(Boolean(b.isCustom)) - Number(Boolean(a.isCustom)))
+        .slice(0, 8)
+        .map((ex) => ({
+          userPrompt: ex.userPrompt,
+          assistantReply: ex.assistantReply,
+          action: ex.expectedAction?.action,
+          params: ex.expectedAction?.params,
+        }));
+
       const response = await fetch("/api/assistant/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: reqHeaders,
         body: JSON.stringify({
           message: textToSend,
           history: historyPayload,
           language,
           mode,
+          tier,
+          modelConfig: isDeveloper ? modelConfig : { provider: "builtin" },
+          customSkillPrompt: selectedSkill?.systemInstruction,
+          fewShotExamples: activeFewShot,
           memories: activeMemories.map((m) => ({
             title: m.title,
             content: m.content,
@@ -351,9 +417,7 @@ export function AssistantView({
         buffer = parts.pop() || "";
 
         for (const chunk of parts) {
-          const line = chunk
-            .split("\n")
-            .find((l) => l.startsWith("data: "));
+          const line = chunk.split("\n").find((l) => l.startsWith("data: "));
           if (!line) continue;
           const jsonStr = line.slice(6).trim();
           if (!jsonStr) continue;
@@ -362,8 +426,11 @@ export function AssistantView({
             const event = JSON.parse(jsonStr);
             if (event.type === "delta" && typeof event.text === "string") {
               fullReply += event.text;
+              const visibleReply = fullReply.replace(/```friend-action[\s\S]*?(?:```|$)/gi, "").trim();
               setMessages((prev) =>
-                prev.map((m) => (m.id === assistantId ? { ...m, text: fullReply } : m)),
+                prev.map((m) =>
+                  m.id === assistantId ? { ...m, text: visibleReply || fullReply } : m,
+                ),
               );
             } else if (event.type === "error") {
               throw new Error(event.error || "Assistant error.");
@@ -391,7 +458,19 @@ export function AssistantView({
           ),
         );
       } else {
-        speakText(fullReply);
+        const { cleanText, actions } = parseFriendActionBlocks(fullReply, isDeveloper);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantId
+              ? {
+                  ...m,
+                  text: cleanText || (actions.length > 0 ? (language === "hi" ? "मैंने नीचे यह कार्रवाई तैयार की है। कृपया पुष्टि करें:" : "I prepared the action below. Please review and approve:") : fullReply),
+                  actions: actions.length > 0 ? actions : undefined,
+                }
+              : m,
+          ),
+        );
+        speakText(cleanText || fullReply);
       }
     } catch (err: unknown) {
       const errMsg =
@@ -418,86 +497,154 @@ export function AssistantView({
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-116px)] min-h-[560px] bg-white dark:bg-[#111827] border border-[#E2E8F0] dark:border-[#1E293B] rounded-xl overflow-hidden">
+    <div className="flex flex-col h-[calc(100vh-140px)] lg:h-[calc(100vh-116px)] min-h-[520px] bg-white dark:bg-[#111827] border border-[#E2E8F0] dark:border-[#1E293B] rounded-xl overflow-hidden">
       {/* Toolbar */}
-      <div className="px-4 sm:px-6 py-3 border-b border-[#E2E8F0] dark:border-[#1E293B] flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 p-1 bg-[#F1F5F9] dark:bg-[#0B0F17] rounded-lg overflow-x-auto max-w-full">
-          {MODE_OPTIONS.map((opt) => (
+      <div className="px-4 sm:px-5 py-3 border-b border-[#E2E8F0] dark:border-[#1E293B] space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {/* Premium vs Standard Switch */}
+          <div className="flex items-center p-1 bg-[#F1F5F9] dark:bg-[#0B0F17] rounded-lg">
             <button
-              key={opt.id}
               type="button"
-              onClick={() => setMode(opt.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                mode === opt.id
+              onClick={() => setTier("standard")}
+              className={`px-3 py-1 text-xs font-medium rounded-md whitespace-nowrap ${
+                tier === "standard"
                   ? "bg-white dark:bg-[#1E293B] text-[#0F172A] dark:text-[#F8FAFC] shadow-sm"
-                  : "text-[#64748B] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-[#F1F5F9]"
+                  : "text-[#64748B]"
               }`}
             >
-              {language === "hi" ? opt.labelHi : opt.labelEn}
+              {language === "hi" ? "स्टैंडर्ड" : "Standard"}
             </button>
-          ))}
-        </div>
-
-        <div className="flex items-center gap-3 text-xs">
-          <button
-            type="button"
-            onClick={() => onNavigate("memory")}
-            className="text-[#475569] dark:text-[#94A3B8] hover:text-[#1E40AF] dark:hover:text-[#60A5FA] whitespace-nowrap tabular-nums"
-          >
-            {language === "hi"
-              ? `सक्रिय मेमोरी: ${activeMemories.length}`
-              : `Memory context: ${activeMemories.length}`}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSpeakReplies((v) => !v)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap ${
-              speakReplies
-                ? "border-[#1E40AF] text-[#1E40AF] dark:border-[#60A5FA] dark:text-[#60A5FA]"
-                : "border-[#E2E8F0] dark:border-[#334155] text-[#475569] dark:text-[#94A3B8]"
-            }`}
-            title={UI_TEXT.speakReplies[language]}
-          >
-            {speakReplies ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-            <span className="hidden sm:inline">{UI_TEXT.speakReplies[language]}</span>
-          </button>
-
-          {messages.length > 0 && (
             <button
               type="button"
-              onClick={handleClear}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[#E2E8F0] dark:border-[#334155] text-[#475569] dark:text-[#94A3B8] hover:text-[#0F172A] dark:hover:text-white transition-colors whitespace-nowrap"
+              onClick={() => setTier("premium")}
+              className={`px-3 py-1 text-xs font-medium rounded-md whitespace-nowrap ${
+                tier === "premium"
+                  ? "bg-[#1E40AF] text-white shadow-sm"
+                  : "text-[#64748B]"
+              }`}
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">{UI_TEXT.clearChat[language]}</span>
+              {language === "hi" ? "प्रीमियम मोड" : "Premium Mode"}
             </button>
+          </div>
+
+          <div className="flex items-center gap-2 text-xs">
+            {isDeveloper && (
+              <select
+                value={modelConfig.provider}
+                onChange={(e) =>
+                  onChangeModelConfig({
+                    ...modelConfig,
+                    provider: e.target.value === "custom" ? "custom" : "builtin",
+                  })
+                }
+                aria-label="Active AI model engine"
+                className="px-2 py-1 text-xs rounded-md border border-[#E2E8F0] dark:border-[#334155] bg-[#F8F9FB] dark:bg-[#0B0F17] font-medium"
+              >
+                <option value="builtin">
+                  {language === "hi" ? "इंजन: बिल्ट-इन" : "Engine: Built-in"}
+                </option>
+                <option value="custom">
+                  {language === "hi"
+                    ? `इंजन: ${modelConfig.customModelName || "कस्टम"}`
+                    : `Engine: ${modelConfig.customModelName || "Custom"}`}
+                </option>
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={() => onNavigate("memory")}
+              className="text-[#475569] dark:text-[#94A3B8] hover:text-[#1E40AF] whitespace-nowrap tabular-nums"
+            >
+              {language === "hi"
+                ? `मेमोरी: ${activeMemories.length}`
+                : `Memory: ${activeMemories.length}`}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setSpeakReplies((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md border text-xs font-medium ${
+                speakReplies
+                  ? "border-[#1E40AF] text-[#1E40AF] dark:border-[#60A5FA] dark:text-[#60A5FA]"
+                  : "border-[#E2E8F0] dark:border-[#334155] text-[#475569] dark:text-[#94A3B8]"
+              }`}
+              title={UI_TEXT.speakReplies[language]}
+            >
+              {speakReplies ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+            </button>
+
+            {messages.length > 0 && (
+              <button
+                type="button"
+                onClick={handleClear}
+                className="inline-flex items-center gap-1 px-2 py-1.5 rounded-md border border-[#E2E8F0] dark:border-[#334155] text-[#475569] dark:text-[#94A3B8]"
+                title={UI_TEXT.clearChat[language]}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1 overflow-x-auto max-w-full">
+            {MODE_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setMode(opt.id)}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md whitespace-nowrap shrink-0 transition-colors ${
+                  mode === opt.id
+                    ? "bg-[#EFF6FF] dark:bg-[#1E293B] text-[#1E40AF] dark:text-[#60A5FA]"
+                    : "text-[#64748B] hover:text-[#0F172A] dark:hover:text-[#F1F5F9]"
+                }`}
+              >
+                {language === "hi" ? opt.labelHi : opt.labelEn}
+              </button>
+            ))}
+          </div>
+
+          {enabledSkills.length > 0 && (
+            <select
+              value={activeSkillId}
+              onChange={(e) => setActiveSkillId(e.target.value)}
+              aria-label="Active custom skill"
+              className="px-2.5 py-1 text-xs rounded-md border border-[#E2E8F0] dark:border-[#334155] bg-[#F8F9FB] dark:bg-[#0B0F17]"
+            >
+              <option value="">{language === "hi" ? "कोई कस्टम स्किल नहीं" : "No custom skill"}</option>
+              {enabledSkills.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
           )}
         </div>
       </div>
 
-      {backendConfigured === false && (
-        <div className="px-6 py-2.5 bg-[#FFFBEB] dark:bg-[#451A03]/40 border-b border-[#FDE68A] dark:border-[#78350F] text-xs text-[#92400E] dark:text-[#FCD34D]">
+      {backendConfigured === false && modelConfig.provider === "builtin" && (
+        <div className="px-5 py-2.5 bg-[#FFFBEB] dark:bg-[#451A03]/40 border-b border-[#FDE68A] dark:border-[#78350F] text-xs text-[#92400E] dark:text-[#FCD34D]">
           {language === "hi"
-            ? "सर्वर असिस्टेंट सेवा अभी कॉन्फ़िगर नहीं है। कृपया Settings > Secrets में GEMINI_API_KEY जाँचें।"
-            : "The assistant backend is not configured yet. Please check GEMINI_API_KEY in Settings > Secrets."}
+            ? "सर्वर AI इंजन अभी कॉन्फ़िगर नहीं है। सर्वर सीक्रेट्स जाँचें या मॉडल राउटर से अपना कस्टम मॉडल चुनें।"
+            : "The built-in server AI engine is not configured yet. Check server secrets or switch to your own custom model in Model Router."}
         </div>
       )}
 
       {/* Conversation Area */}
       <div className="flex-1 overflow-y-auto px-4 sm:px-6 py-6 space-y-6">
         {messages.length === 0 ? (
-          <div className="max-w-2xl mx-auto py-8 space-y-8">
+          <div className="max-w-2xl mx-auto py-6 space-y-6">
             <div className="space-y-2">
               <h2 className="text-2xl font-semibold text-[#0F172A] dark:text-[#F8FAFC]">
                 {language === "hi"
-                  ? "नमस्ते, मैं FRIEND AI हूँ।"
-                  : "Hello, I am FRIEND AI."}
+                  ? "नमस्ते, मैं आपका पर्सनल FRIEND AI हूँ।"
+                  : "Hello, I am your personal FRIEND AI."}
               </h2>
               <p className="text-sm text-[#475569] dark:text-[#CBD5E1] leading-relaxed">
                 {language === "hi"
-                  ? "हिंदी, English या Hinglish में बात करें। आप आवाज़ से बोल सकते हैं, इमेज जोड़कर पूछ सकते हैं (Vision), या अपने सेव मेमोरी नोट्स के आधार पर उत्तर पा सकते हैं।"
-                  : "Talk naturally in English, Hindi, or Hinglish. Use voice dictation, attach an image for visual analysis, or ask questions grounded in your active Memory notes."}
+                  ? "प्रीमियम डीप मोड में गहरे और विस्तृत उत्तर पाएं। हिंदी, English या Hinglish में बात करें, आवाज़ से बोलें, इमेज जोड़ें या नए फीचर खुद जोड़ने के लिए Self-Update Skills खोलें।"
+                  : "Switch between fast Standard and deeper Premium reasoning. Chat in English, Hindi, or Hinglish, use voice input, attach images, or install new custom skills anytime."}
               </p>
             </div>
 
@@ -534,12 +681,20 @@ export function AssistantView({
                   className={`flex flex-col ${isUser ? "items-end" : "items-start"} space-y-1`}
                 >
                   <div className="flex items-center gap-2 text-[11px] text-[#64748B] dark:text-[#94A3B8] font-mono tabular-nums px-1">
-                    <span>{isUser ? (language === "hi" ? "आप" : "You") : "FRIEND AI"}</span>
+                    <span>
+                      {isUser
+                        ? language === "hi"
+                          ? "आप"
+                          : "You"
+                        : msg.tier === "premium"
+                          ? "FRIEND AI · Premium"
+                          : "FRIEND AI"}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span>{msg.timestamp}</span>
                   </div>
                   <div
-                    className={`max-w-[90%] sm:max-w-[82%] rounded-xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
+                    className={`max-w-[92%] sm:max-w-[82%] rounded-xl px-4 py-3 text-sm leading-relaxed whitespace-pre-wrap ${
                       isUser
                         ? "bg-[#1E40AF] text-white"
                         : msg.error
@@ -554,8 +709,136 @@ export function AssistantView({
                         className="max-h-56 rounded-lg mb-2.5 border border-white/20"
                       />
                     )}
-                    {msg.text || (isStreaming && !isUser ? (language === "hi" ? "उत्तर लिखा जा रहा है..." : "Thinking...") : "")}
+                    {msg.text ||
+                      (isStreaming && !isUser
+                        ? language === "hi"
+                          ? "उत्तर तैयार हो रहा है..."
+                          : "Thinking..."
+                        : "")}
                   </div>
+
+                  {!isUser && msg.actions && msg.actions.length > 0 && (
+                    <div className="w-full max-w-[92%] sm:max-w-[82%] space-y-2 pt-1">
+                      {msg.actions.map((act) => {
+                        const spec = OPERATION_BY_NAME.get(act.action);
+                        const title = spec
+                          ? language === "hi"
+                            ? spec.labelHi
+                            : spec.labelEn
+                          : act.action;
+                        return (
+                          <div
+                            key={act.id}
+                            className="p-3.5 rounded-xl border border-[#E2E8F0] dark:border-[#334155] bg-white dark:bg-[#0F172A] space-y-2.5 text-xs"
+                          >
+                            <div className="flex items-start justify-between gap-3">
+                              <div className="space-y-0.5 min-w-0">
+                                <p className="font-semibold text-[#0F172A] dark:text-[#F8FAFC] flex items-center gap-1.5">
+                                  <ShieldAlert className="w-3.5 h-3.5 text-[#1E40AF] dark:text-[#60A5FA] shrink-0" />
+                                  <span>{title}</span>
+                                </p>
+                                <p className="text-[#64748B] dark:text-[#94A3B8]">{act.reason}</p>
+                              </div>
+                              <span className="font-mono text-[10px] text-[#64748B] shrink-0">
+                                {act.action}
+                              </span>
+                            </div>
+
+                            {Object.keys(act.params).length > 0 && (
+                              <pre className="p-2 rounded-lg bg-[#F8F9FB] dark:bg-[#0B0F17] border border-[#E2E8F0] dark:border-[#1E293B] text-[11px] font-mono text-[#334155] dark:text-[#CBD5E1] overflow-x-auto">
+                                {JSON.stringify(act.params, null, 2)}
+                              </pre>
+                            )}
+
+                            {act.status === "pending" && (
+                              <div className="flex items-center gap-2 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const outcome = onExecuteAction(act);
+                                    setMessages((prev) =>
+                                      prev.map((m) =>
+                                        m.id === msg.id
+                                          ? {
+                                              ...m,
+                                              actions: m.actions?.map((a) =>
+                                                a.id === act.id
+                                                  ? {
+                                                      ...a,
+                                                      status: outcome.ok ? "executed" : "blocked",
+                                                      resultMessage: outcome.message,
+                                                    }
+                                                  : a,
+                                              ),
+                                            }
+                                          : m,
+                                      ),
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1E40AF] hover:bg-[#1D4ED8] text-white font-medium"
+                                >
+                                  <Play className="w-3 h-3" />
+                                  {language === "hi" ? "अनुमति दें और चलाएँ" : "Approve & Run"}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setMessages((prev) =>
+                                      prev.map((m) =>
+                                        m.id === msg.id
+                                          ? {
+                                              ...m,
+                                              actions: m.actions?.map((a) =>
+                                                a.id === act.id
+                                                  ? {
+                                                      ...a,
+                                                      status: "cancelled",
+                                                      resultMessage:
+                                                        language === "hi"
+                                                          ? "यूज़र द्वारा रद्द किया गया।"
+                                                          : "Cancelled by user.",
+                                                    }
+                                                  : a,
+                                              ),
+                                            }
+                                          : m,
+                                      ),
+                                    );
+                                  }}
+                                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E2E8F0] dark:border-[#334155] text-[#475569] dark:text-[#CBD5E1] font-medium hover:bg-[#F8FAFC] dark:hover:bg-[#1E293B]"
+                                >
+                                  <XCircle className="w-3 h-3" />
+                                  {language === "hi" ? "रद्द करें" : "Cancel"}
+                                </button>
+                              </div>
+                            )}
+
+                            {act.status === "executed" && (
+                              <p className="inline-flex items-center gap-1.5 text-[#15803D] dark:text-[#4ADE80] font-medium">
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                {act.resultMessage ||
+                                  (language === "hi" ? "सफलतापूर्वक पूरा हुआ।" : "Executed.")}
+                              </p>
+                            )}
+
+                            {act.status === "cancelled" && (
+                              <p className="text-[#64748B] dark:text-[#94A3B8]">
+                                {act.resultMessage ||
+                                  (language === "hi" ? "रद्द किया गया।" : "Cancelled.")}
+                              </p>
+                            )}
+
+                            {act.status === "blocked" && (
+                              <p className="text-[#B91C1C] dark:text-[#F87171] font-medium">
+                                {act.resultMessage ||
+                                  (language === "hi" ? "अनुमति नहीं है।" : "Blocked by policy.")}
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -565,7 +848,7 @@ export function AssistantView({
       </div>
 
       {/* Composer */}
-      <div className="px-4 sm:px-6 py-4 border-t border-[#E2E8F0] dark:border-[#1E293B] bg-[#F8F9FB] dark:bg-[#0B0F17] space-y-2.5">
+      <div className="px-4 sm:px-6 py-3.5 border-t border-[#E2E8F0] dark:border-[#1E293B] bg-[#F8F9FB] dark:bg-[#0B0F17] space-y-2">
         {imageAttachment && (
           <div className="max-w-3xl mx-auto flex items-center gap-3 p-2 bg-white dark:bg-[#111827] border border-[#E2E8F0] dark:border-[#1E293B] rounded-lg">
             <img
@@ -579,7 +862,7 @@ export function AssistantView({
             <button
               type="button"
               onClick={() => setImageAttachment(null)}
-              className="p-1 text-[#64748B] hover:text-[#0F172A] dark:hover:text-white"
+              className="p-1 text-[#64748B]"
               aria-label="Remove attachment"
             >
               <X className="w-4 h-4" />
@@ -611,7 +894,7 @@ export function AssistantView({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="p-2.5 rounded-lg border border-[#E2E8F0] dark:border-[#334155] bg-white dark:bg-[#111827] text-[#475569] dark:text-[#CBD5E1] hover:text-[#1E40AF] dark:hover:text-[#60A5FA] transition-colors shrink-0"
+            className="p-2.5 rounded-lg border border-[#E2E8F0] dark:border-[#334155] bg-white dark:bg-[#111827] text-[#475569] dark:text-[#CBD5E1] shrink-0"
             title={UI_TEXT.attachImage[language]}
             aria-label={UI_TEXT.attachImage[language]}
           >
@@ -621,10 +904,10 @@ export function AssistantView({
           <button
             type="button"
             onClick={toggleVoiceInput}
-            className={`p-2.5 rounded-lg border transition-colors shrink-0 ${
+            className={`p-2.5 rounded-lg border shrink-0 ${
               voiceActive
                 ? "border-[#B91C1C] bg-[#FEF2F2] text-[#B91C1C] dark:bg-[#450A0A]/50 dark:text-[#FCA5A5]"
-                : "border-[#E2E8F0] dark:border-[#334155] bg-white dark:bg-[#111827] text-[#475569] dark:text-[#CBD5E1] hover:text-[#1E40AF] dark:hover:text-[#60A5FA]"
+                : "border-[#E2E8F0] dark:border-[#334155] bg-white dark:bg-[#111827] text-[#475569] dark:text-[#CBD5E1]"
             }`}
             title={voiceActive ? UI_TEXT.stopListening[language] : UI_TEXT.voiceInput[language]}
             aria-label={voiceActive ? UI_TEXT.stopListening[language] : UI_TEXT.voiceInput[language]}
@@ -653,18 +936,12 @@ export function AssistantView({
           <button
             type="submit"
             disabled={isStreaming || (!input.trim() && !imageAttachment)}
-            className="inline-flex items-center gap-1.5 px-4 py-2.5 h-[42px] text-sm font-medium text-white bg-[#1E40AF] hover:bg-[#1D4ED8] disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 h-[42px] text-sm font-medium text-white bg-[#1E40AF] hover:bg-[#1D4ED8] disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0"
           >
             <Send className="w-4 h-4" />
             <span className="hidden sm:inline">{UI_TEXT.sendMessage[language]}</span>
           </button>
         </form>
-
-        <p className="max-w-3xl mx-auto text-[11px] text-[#64748B] dark:text-[#94A3B8]">
-          {language === "hi"
-            ? "Gmail, WhatsApp, Calendar, CCTV और PC PowerShell एक्शन इस वेब प्रीव्यू से सीधे नहीं जुड़े हैं।"
-            : "External connectors (Gmail, WhatsApp, Calendar, CCTV, PC PowerShell) are not live-linked inside this web workspace."}
-        </p>
       </div>
     </div>
   );
