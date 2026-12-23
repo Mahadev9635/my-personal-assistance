@@ -1,0 +1,6 @@
+{
+  "name": "FRIEND AI",
+  "description": "Your Personal AI. Your Digital World. One AI platform connecting your devices, information, communication, and authorized actions with a bilingual Hindi/English assistant, A–Z capability registry, and cross-platform readiness overview.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
